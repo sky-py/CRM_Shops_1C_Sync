@@ -47,6 +47,8 @@ class Document1C(Enum):
     SUPPLIER_ORDER = 'Заказ поставщику'
     POSTUPLENIYE_TOVAROV = 'Поступление товаров и услуг'
     RETURN_TOVAROV = 'Возврат товаров поставщику'
+    REALIZATION_TOVAROV = 'Реализация товаров и услуг'
+    RETURN_TOVAROV_CLIENT = 'Возврат товаров от клиента'
 
 
 status_prom_to_db = {

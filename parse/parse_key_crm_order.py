@@ -256,3 +256,17 @@ class Order1CPostupleniye(Order1CSupplierPromCommissionOrder):
 class Order1CReturnTovarov(Order1CSupplierPromCommissionOrder):
     action: str = Field(default='create_return_tovarov')
     document_type: Document1C = Field(default=Document1C.RETURN_TOVAROV, exclude=True)
+
+
+class Order1CRealization(Order1CSupplierPromCommissionOrder):
+    """Реализация товаров и услуг: same as Order1CPostupleniye, but parent_id is the key of the client order."""
+    action: str = Field(default='create_realization_tovarov')
+    document_type: Document1C = Field(default=Document1C.REALIZATION_TOVAROV, exclude=True)
+    supplier: Optional[str] = None
+
+
+class Order1CReturnTovarovClient(Order1CSupplierPromCommissionOrder):
+    """Возврат товаров от клиента: same as Order1CReturnTovarov, but parent_id is the key of the realization."""
+    action: str = Field(default='create_return_tovarov_client')
+    document_type: Document1C = Field(default=Document1C.RETURN_TOVAROV_CLIENT, exclude=True)
+    supplier: Optional[str] = None

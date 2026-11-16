@@ -60,6 +60,9 @@ CRM_1C_EXCLUDED_PRODUCT_NAME_WORD_GROUPS: tuple[tuple[str, ...], ...] = (
 TIME_TO_SLEEP_CRM_1C = 40  # sec
 JSONS_OUT_PATH = Path('C:/Obmen/CRM/IN')
 JSONS_ARCHIVE_PATH = Path(get_env('backup_root_path')) / 'Backup_Json'
+# JSON files that 1C must load only after the others (e.g. TTN of a fake supplier order) wait here, not in IN
+JSONS_DELAYED_PATH = Path('C:/Obmen/CRM/DELAYED')
+JSONS_DELAY_MINUTES = 10
 # ================================================= PRODUCT SMS =============================================
 
 
