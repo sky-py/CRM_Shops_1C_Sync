@@ -707,6 +707,7 @@ def check_and_process_unreturned_commission(order: Order1CBuyer, order_dict: dic
 
         supplier_order = Order1CSupplier(**order_dict)
         supplier_order.products = [FakeProductSupplier()]
+        supplier_order.proveden = True  # parsed from the cancelled CRM order it would be False
         supplier_order.supplier = FAKE_SUPPLIER
         supplier_order.tracking_code = TTN_SENT_BY_CAR
         supplier_order.send_sms = False
