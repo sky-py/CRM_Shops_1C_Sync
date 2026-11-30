@@ -4,7 +4,7 @@ from contextlib import redirect_stdout
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Collection, Literal, Optional
 import constants
 from api.key_crm_api import KeyCRM
 from api.prom_api import PromClient
@@ -143,9 +143,14 @@ def create_json_file(
     order: Order1CBuyer | Order1CSupplierPromCommissionOrder | Order1CPostupleniye,
     include_keys=None,
     exclude_keys=None,
-    delayed: bool = False,
-):
-    """delayed: the file goes to JSONS_DELAYED_PATH and reaches 1C only after JSONS_DELAY_MINUTES."""
+    wait_for: Collection[str] = (),
+) -> str:
+    """
+    Writes the order JSON for 1C and returns the file name.
+    wait_for: names of files in the 1C exchange folder that 1C must load first. Then the file goes to
+    JSONS_DELAYED_PATH, the names to <file>.wait next to it, and release_delayed_json_files moves the file to the
+    exchange folder once 1C has taken all of them from there.
+    """
     if type(order) is Order1CBuyer:
         order.buyer.full_name = normalize_fio(order.buyer.full_name)
     text = json.dumps(
@@ -153,21 +158,31 @@ def create_json_file(
     )
     json_file = f'{order.key_crm_id}_{order.action}_{datetime.now().timestamp()}.json'
     (constants.JSONS_ARCHIVE_PATH / json_file).write_text(data=text, encoding='utf-8')
-    out_path = constants.JSONS_DELAYED_PATH if delayed else constants.JSONS_OUT_PATH
-    (out_path / json_file).write_text(data=text, encoding='utf-8')
+    if wait_for:
+        # the wait list first: a delayed file without it would be released on the next run
+        wait_file = constants.JSONS_DELAYED_PATH / f'{json_file}{constants.JSONS_WAIT_SUFFIX}'
+        wait_file.write_text(data='\n'.join(wait_for), encoding='utf-8')
+        (constants.JSONS_DELAYED_PATH / json_file).write_text(data=text, encoding='utf-8')
+    else:
+        (constants.JSONS_OUT_PATH / json_file).write_text(data=text, encoding='utf-8')
     logger.info(
         f'Created JSON file: {json_file} for order: {order.key_crm_id} type: {order.document_type.value}'
-        + (f' (delayed for {constants.JSONS_DELAY_MINUTES} min)' if delayed else '')
+        + (f' (waits until 1C takes {", ".join(wait_for)})' if wait_for else '')
     )
+    return json_file
 
 
 def release_delayed_json_files() -> None:
-    """Moves delayed JSON files to the 1C exchange folder once they are JSONS_DELAY_MINUTES old."""
-    release_before = datetime.now().timestamp() - constants.JSONS_DELAY_MINUTES * 60
+    """Moves each delayed JSON file to the 1C exchange folder once 1C has taken from there every file listed in its
+    .wait file (see create_json_file)."""
     for json_path in sorted(constants.JSONS_DELAYED_PATH.glob('*.json')):
-        if json_path.stat().st_mtime <= release_before:
-            json_path.replace(constants.JSONS_OUT_PATH / json_path.name)
-            logger.info(f'Released delayed JSON file to 1C: {json_path.name}')
+        wait_path = json_path.with_name(f'{json_path.name}{constants.JSONS_WAIT_SUFFIX}')
+        wait_for = wait_path.read_text(encoding='utf-8').splitlines() if wait_path.exists() else []
+        if any((constants.JSONS_OUT_PATH / name).exists() for name in wait_for if name):
+            continue
+        wait_path.unlink(missing_ok=True)  # before the move: if the move fails, the next run releases the file
+        json_path.replace(constants.JSONS_OUT_PATH / json_path.name)
+        logger.info(f'Released delayed JSON file to 1C: {json_path.name}')
 
 
 def add_to_track_and_sms(order: Order1CSupplier, old_ttn_number: Optional[str] = None):
@@ -293,10 +308,9 @@ def process_new_buyer_order(order: Order1CBuyer, session: Session):
 
 
 def process_new_supplier_order(
-    order: Order1CSupplier | Order1CSupplierPromCommissionOrder, session: Session, delay_tracking_update: bool = False
+    order: Order1CSupplier | Order1CSupplierPromCommissionOrder, session: Session, send_update: bool = True
 ):
-    """delay_tracking_update: 1C creates unnumbered receipt and realization when it gets a TTN, unless they already
-    exist, so the TTN update goes to 1C JSONS_DELAY_MINUTES later than the documents created by the script."""
+    """send_update=False: the caller sends the TTN and supplier itself later (send_supplier_order_update)."""
     if order.parent_id is None:
         order.parent_id = order.key_crm_id
     if add_order_to_db(order, session):
@@ -305,13 +319,20 @@ def process_new_supplier_order(
         order_copy.supplier_id = None
         create_json_file(order_copy, exclude_keys={'buyer', 'shipping', 'payment'})
 
+    if send_update:
+        send_supplier_order_update(order)
+
+
+def send_supplier_order_update(
+    order: Order1CSupplier | Order1CSupplierPromCommissionOrder, wait_for: Collection[str] = ()
+) -> None:
+    """Sends the TTN and supplier of a supplier order to 1C. wait_for: files 1C must load first, see
+    create_json_file."""
     if order.tracking_code or order.supplier_id:
         order_update = order.model_copy(deep=True)
         order_update.action = 'update_supplier_order'
         create_json_file(
-            order_update,
-            include_keys={'action', 'key_crm_id', 'tracking_code', 'supplier_id'},
-            delayed=delay_tracking_update,
+            order_update, include_keys={'action', 'key_crm_id', 'tracking_code', 'supplier_id'}, wait_for=wait_for
         )
         if order.tracking_code:
             add_to_track_and_sms(order=order)
@@ -631,13 +652,14 @@ def is_prom_order_cancelled_and_has_order_commission(prom_order: PromOrderDB) ->
     return prom_order.status == PromStatus.CANCELLED and prom_order.order_commission > 0
 
 
-def make_fake_order_documents(order: Order1CBuyer, supplier_order: Order1CSupplier, session: Session) -> None:
+def make_fake_order_documents(order: Order1CBuyer, supplier_order: Order1CSupplier, session: Session) -> list[str]:
     """
     A fake order must pass the 1C margin filters, so that the loss from the kept Prom commission shows up as
     negative margin: the fake client order gets a realization and a client return, the fake supplier order gets
     a receipt and a supplier return (the fake goods are sold and returned, only the commission remains).
-    1C creates its own receipt and realization without numbers when it gets a TTN, so the TTN of the fake supplier
-    order is delayed (process_new_supplier_order(delay_tracking_update=True)) until these documents are loaded.
+    Returns the names of the JSON files written. 1C creates its own receipt and realization without numbers when
+    it gets a TTN, so the TTN of the fake supplier order goes to 1C only after 1C has taken these files
+    (send_supplier_order_update(wait_for=...)).
     """
     documents = [
         Order1CRealization(key_crm_id=order.key_crm_id, parent_id=order.key_crm_id, shop=order.shop,
@@ -649,9 +671,7 @@ def make_fake_order_documents(order: Order1CBuyer, supplier_order: Order1CSuppli
         Order1CReturnTovarov(key_crm_id=supplier_order.key_crm_id, parent_id=supplier_order.key_crm_id,
                              shop=order.shop, supplier=FAKE_SUPPLIER, products=[FakeProductSupplier()]),
     ]
-    for document in documents:
-        if add_order_to_db(document, session):
-            create_json_file(document)
+    return [create_json_file(document) for document in documents if add_order_to_db(document, session)]
 
 
 def check_and_process_unreturned_commission(order: Order1CBuyer, order_dict: dict, session: Session) -> None:
@@ -680,8 +700,9 @@ def check_and_process_unreturned_commission(order: Order1CBuyer, order_dict: dic
         supplier_order.supplier = FAKE_SUPPLIER
         supplier_order.tracking_code = TTN_SENT_BY_CAR
         supplier_order.send_sms = False
-        process_new_supplier_order(supplier_order, session, delay_tracking_update=True)
-        make_fake_order_documents(order, supplier_order, session)
+        process_new_supplier_order(supplier_order, session, send_update=False)
+        document_files = make_fake_order_documents(order, supplier_order, session)
+        send_supplier_order_update(supplier_order, wait_for=document_files)
 
         commission_order = Order1CSupplierPromCommissionOrder(
             key_crm_id=f'{prom_order.order_id}',
