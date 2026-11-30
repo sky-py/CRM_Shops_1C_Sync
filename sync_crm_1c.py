@@ -652,18 +652,22 @@ def is_prom_order_cancelled_and_has_order_commission(prom_order: PromOrderDB) ->
     return prom_order.status == PromStatus.CANCELLED and prom_order.order_commission > 0
 
 
-def make_fake_order_documents(order: Order1CBuyer, supplier_order: Order1CSupplier, session: Session) -> list[str]:
+def make_fake_order_documents(
+    order: Order1CBuyer, supplier_order: Order1CSupplier, session: Session
+) -> Optional[str]:
     """
     A fake order must pass the 1C margin filters, so that the loss from the kept Prom commission shows up as
     negative margin: the fake client order gets a realization and a client return, the fake supplier order gets
     a receipt and a supplier return (the fake goods are sold and returned, only the commission remains).
-    Returns the names of the JSON files written. 1C creates its own receipt and realization without numbers when
-    it gets a TTN, so the TTN of the fake supplier order goes to 1C only after 1C has taken these files
-    (send_supplier_order_update(wait_for=...)).
+    Returns the name of the realization JSON file, None if it was sent before. 1C creates its own receipt and
+    realization without numbers when it gets a TTN, so the TTN of the fake supplier order goes to 1C only after
+    1C has taken the realization file (send_supplier_order_update(wait_for=...)).
     """
+    realization = Order1CRealization(
+        key_crm_id=order.key_crm_id, parent_id=order.key_crm_id, shop=order.shop, products=[FakeProductBuyer()]
+    )
     documents = [
-        Order1CRealization(key_crm_id=order.key_crm_id, parent_id=order.key_crm_id, shop=order.shop,
-                           products=[FakeProductBuyer()]),
+        realization,
         Order1CReturnTovarovClient(key_crm_id=order.key_crm_id, parent_id=order.key_crm_id, shop=order.shop,
                                    products=[FakeProductBuyer()]),
         Order1CPostupleniye(key_crm_id=supplier_order.key_crm_id, parent_id=supplier_order.key_crm_id,
@@ -671,7 +675,13 @@ def make_fake_order_documents(order: Order1CBuyer, supplier_order: Order1CSuppli
         Order1CReturnTovarov(key_crm_id=supplier_order.key_crm_id, parent_id=supplier_order.key_crm_id,
                              shop=order.shop, supplier=FAKE_SUPPLIER, products=[FakeProductSupplier()]),
     ]
-    return [create_json_file(document) for document in documents if add_order_to_db(document, session)]
+    realization_file = None
+    for document in documents:
+        if add_order_to_db(document, session):
+            json_file = create_json_file(document)
+            if document is realization:
+                realization_file = json_file
+    return realization_file
 
 
 def check_and_process_unreturned_commission(order: Order1CBuyer, order_dict: dict, session: Session) -> None:
@@ -701,8 +711,8 @@ def check_and_process_unreturned_commission(order: Order1CBuyer, order_dict: dic
         supplier_order.tracking_code = TTN_SENT_BY_CAR
         supplier_order.send_sms = False
         process_new_supplier_order(supplier_order, session, send_update=False)
-        document_files = make_fake_order_documents(order, supplier_order, session)
-        send_supplier_order_update(supplier_order, wait_for=document_files)
+        realization_file = make_fake_order_documents(order, supplier_order, session)
+        send_supplier_order_update(supplier_order, wait_for=[realization_file] if realization_file else [])
 
         commission_order = Order1CSupplierPromCommissionOrder(
             key_crm_id=f'{prom_order.order_id}',

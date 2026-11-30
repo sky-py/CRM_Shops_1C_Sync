@@ -60,8 +60,8 @@ CRM_1C_EXCLUDED_PRODUCT_NAME_WORD_GROUPS: tuple[tuple[str, ...], ...] = (
 TIME_TO_SLEEP_CRM_1C = 40  # sec
 JSONS_OUT_PATH = Path('C:/Obmen/CRM/IN')
 JSONS_ARCHIVE_PATH = Path(get_env('backup_root_path')) / 'Backup_Json'
-# A JSON file that 1C must load only after other files (the TTN of a fake supplier order after the fake order
-# documents) waits here, not in IN, until 1C takes those files from IN. Their names are in <file>.json.wait
+# A JSON file that 1C must load only after other files (the TTN of a fake supplier order after the realization of
+# the fake order) waits here, not in IN, until 1C takes those files from IN. Their names are in <file>.json.wait
 JSONS_DELAYED_PATH = Path('C:/Obmen/CRM/DELAYED')
 JSONS_WAIT_SUFFIX = '.wait'
 # ================================================= PRODUCT SMS =============================================
