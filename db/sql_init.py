@@ -22,6 +22,13 @@ base = automap_base()
 base.prepare(autoload_with=engine)
 TTN = base.classes.ttn     # ttn is name of the table
 session = Session(engine)
+TTN_NUMBER_MAX = 2**63 - 1  # ttn.ttn_number is bigint
+
+
+def is_storable_ttn(ttn_number: Optional[str]) -> bool:
+    """The ttn table holds only numbers up to bigint. Comparing ttn_number with a longer or not numeric tracking code
+    (a manager typed 1111111111111111111111) fails in SQL Server and stops the whole sync."""
+    return bool(ttn_number) and ttn_number.isascii() and ttn_number.isdigit() and int(ttn_number) <= TTN_NUMBER_MAX
 
 
 def write_record_to_db(new_ttn: TTN):
@@ -30,6 +37,8 @@ def write_record_to_db(new_ttn: TTN):
 
 
 def get_record_by_ttn(ttn_number):
+    if not is_storable_ttn(ttn_number):
+        return None  # such a TTN can't be in the table
     q = session.query(TTN).filter_by(ttn_number=ttn_number).first()
     return q
 
@@ -47,6 +56,9 @@ def add_ttn_to_db(ttn_number: str, shop_sql_id: int, fio: str, phone: str, manag
     stop_track_ttn(old_ttn_number)
     if ttn_number == TTN_SENT_BY_CAR:
         return True
+    if not is_storable_ttn(ttn_number):
+        logger.warning(f'TTN {ttn_number} is not a number the TTN database can hold. Not tracked, no SMS')
+        return False
     if get_record_by_ttn(ttn_number) is not None:
         logger.info(f'TTN {ttn_number} already exists in the database. Skipping...')
         return False
