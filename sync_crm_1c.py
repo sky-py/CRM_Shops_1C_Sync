@@ -25,7 +25,14 @@ from db.models import (
 from db.sql_init import add_ttn_to_db
 from loguru import logger
 from parse.ai import ai_reorder_names
-from parse.parse_constants import FAKE_SUPPLIER, TTN_SENT_BY_CAR, Document1C, PromStatus
+from parse.parse_constants import (
+    FAKE_SUPPLIER,
+    FINANCIER_MANAGER,
+    TTN_SENT_BY_CAR,
+    Document1C,
+    PromStatus,
+    manager_key_to_1c,
+)
 from parse.parse_key_crm_order import (
     FakeProductBuyer,
     FakeProductSupplier,
@@ -351,14 +358,60 @@ def process_existing_supplier_order(order: Order1CSupplierUpdate, db_order: Orde
         create_json_file(order, include_keys={'action', 'key_crm_id', 'tracking_code', 'supplier_id'})
 
 
+def get_crm_order_manager(order_dict: dict) -> Optional[str]:
+    """1C name of the CRM order manager, as Order1CBuyer parses it. None if not set or not in manager_key_to_1c."""
+    crm_manager_id = (order_dict.get('manager') or {}).get('id') or order_dict.get('manager_id')
+    return manager_key_to_1c.get(crm_manager_id)
+
+
+def get_claimed_manager(prom_order: Optional[PromOrderDB]) -> Optional[str]:
+    """1C name of the manager who claimed the Prom order in the orders bot: bot name -> Telegram -> CRM id -> 1C."""
+    if prom_order is None or not prom_order.claimed_by_name:
+        return None
+    manager_tg = next((tg for tg, name in constants.managers.items() if name == prom_order.claimed_by_name), None)
+    if manager_tg is None:
+        return None
+    crm_manager_id = next((crm_id for crm_id, tg in constants.manager_crm_to_tg.items() if tg == manager_tg), None)
+    return manager_key_to_1c.get(crm_manager_id)
+
+
+def get_document_manager(crm_manager: Optional[str], prom_order: Optional[PromOrderDB]) -> str:
+    """
+    Manager of the 1C documents of an order (Prom commission, fake order documents), so that the whole chain is
+    under one manager: the CRM order manager, else the manager who claimed the Prom order in the orders bot
+    (a cancelled order reaches 1C without a manager in CRM), else Финансист.
+    """
+    return crm_manager or get_claimed_manager(prom_order) or FINANCIER_MANAGER
+
+
+def get_later_document_manager(crm_order_id: Optional[str], prom_order_id: int, session: Session) -> str:
+    """
+    get_document_manager for a commission document created after the order (refund, rebooking): the CRM order is
+    asked again. If CRM fails, the document still goes to 1C, from the bot manager or Финансист.
+    """
+    crm_manager = None
+    if crm_order_id:
+        try:
+            crm_manager = get_crm_order_manager(crm.get_order(crm_order_id))
+        except Exception as e:
+            logger.warning(f'Manager of CRM order {crm_order_id} not received: {e}')
+    return get_document_manager(crm_manager, session.get(PromOrderDB, prom_order_id))
+
+
 def make_supplier_comission_orders(buyer_order: Order1CBuyer, session: Session):
     prom_order = session.query(PromOrderDB).filter_by(order_id=buyer_order.source_uuid).first()
     if prom_order is not None:  # if order at Prom orders
-        make_prom_commission_orders(prom_order, buyer_order.key_crm_id, session)
+        manager = get_document_manager(buyer_order.manager, prom_order)
+        make_prom_commission_orders(prom_order, buyer_order.key_crm_id, manager, session)
 
 
 def make_prom_commission_orders(
-    prom_order: PromOrderDB, parent_id: str, session: Session, include_cpa: bool = True, include_oc: bool = True
+    prom_order: PromOrderDB,
+    parent_id: str,
+    manager: str,
+    session: Session,
+    include_cpa: bool = True,
+    include_oc: bool = True,
 ):
     """Creates supplier order + postupleniye for Prom commissions. Already existing documents are skipped."""
     if include_cpa and prom_order.cpa_commission > 0:  # if order has CPA commission
@@ -368,6 +421,7 @@ def make_prom_commission_orders(
             supplier=f'Просейл {prom_order.shop}',
             products=[ProductCommissionProSale(price=prom_order.cpa_commission)],
             shop=prom_order.shop,
+            manager=manager,
         )
         process_new_supplier_order(commission_order, session)
         make_postupleniye_for_commission_order(commission_order, session)
@@ -379,6 +433,7 @@ def make_prom_commission_orders(
             supplier=f'Просейл {prom_order.shop}',
             products=[ProductCommissionProSaleForOrder(price=prom_order.order_commission)],
             shop=prom_order.shop,
+            manager=manager,
         )
         process_new_supplier_order(commission_order, session)
         make_postupleniye_for_commission_order(commission_order, session)
@@ -508,8 +563,9 @@ def backfill_prom_commissions(session: Session, dry_run: bool = False) -> None:
             if dry_run:
                 continue
             prom_order = session.get(PromOrderDB, c.prom_order_id)
+            manager = get_document_manager(get_crm_order_manager(crm_order_dict), prom_order)
             make_prom_commission_orders(
-                prom_order, str(crm_order_id), session, include_cpa=c.cpa_missing, include_oc=c.oc_missing
+                prom_order, str(crm_order_id), manager, session, include_cpa=c.cpa_missing, include_oc=c.oc_missing
             )
 
     logger.info(f'Commission backfill finished: {created} orders {"would be " if dry_run else ""}processed')
@@ -570,6 +626,7 @@ def make_postupleniye_for_commission_order(commission_order: Order1CSupplierProm
         parent_id=commission_order.key_crm_id,
         supplier=commission_order.supplier,
         products=commission_order.products,
+        manager=commission_order.manager,
     )
     if add_order_to_db(postupleniye, session):
         create_json_file(postupleniye)
@@ -589,11 +646,13 @@ def get_cpa_commission_key(prom_order_id: int, session: Session) -> str:
 
 def make_vozvrat_tovarov_for_commission_posupleniye(prom_cpa_refund: PromCPARefundOutbox, session: Session):
     key = get_cpa_commission_key(prom_cpa_refund.order_id, session)
+    commission = session.query(Order1CDB).filter_by(key_crm_id=key, document_type=Document1C.SUPPLIER_ORDER).first()
     return_tovarov = Order1CReturnTovarov(
         key_crm_id=key,
         parent_id=key,
         supplier=f'Просейл {prom_cpa_refund.shop}',
         products=[ProductCommissionProSale(price=prom_cpa_refund.cpa_commission)],
+        manager=get_later_document_manager(commission and commission.parent_id, prom_cpa_refund.order_id, session),
     )
     if add_order_to_db(return_tovarov, session):
         create_json_file(return_tovarov)
@@ -619,6 +678,7 @@ def rebook_commission_after_refund_revert(revert: PromCPARefundRevertOutbox, ses
         supplier=f'Просейл {revert.shop}',
         products=[ProductCommissionProSale(price=revert.cpa_commission)],
         shop=revert.shop,
+        manager=get_later_document_manager(commission and commission.parent_id, revert.order_id, session),
     )
     logger.info(f'CPA refund of {revert.shop}:{key} reverted by Prom, booking the commission again')
     process_new_supplier_order(commission_order, session)
@@ -663,17 +723,21 @@ def make_fake_order_documents(
     realization without numbers when it gets a TTN, so the TTN of the fake supplier order goes to 1C only after
     1C has taken the realization file (send_supplier_order_update(wait_for=...)).
     """
+    manager = order.manager or FINANCIER_MANAGER  # the caller sets it by get_document_manager
     realization = Order1CRealization(
-        key_crm_id=order.key_crm_id, parent_id=order.key_crm_id, shop=order.shop, products=[FakeProductBuyer()]
+        key_crm_id=order.key_crm_id, parent_id=order.key_crm_id, shop=order.shop, products=[FakeProductBuyer()],
+        manager=manager,
     )
     documents = [
         realization,
         Order1CReturnTovarovClient(key_crm_id=order.key_crm_id, parent_id=order.key_crm_id, shop=order.shop,
-                                   products=[FakeProductBuyer()]),
+                                   products=[FakeProductBuyer()], manager=manager),
         Order1CPostupleniye(key_crm_id=supplier_order.key_crm_id, parent_id=supplier_order.key_crm_id,
-                            shop=order.shop, supplier=FAKE_SUPPLIER, products=[FakeProductSupplier()]),
+                            shop=order.shop, supplier=FAKE_SUPPLIER, products=[FakeProductSupplier()],
+                            manager=manager),
         Order1CReturnTovarov(key_crm_id=supplier_order.key_crm_id, parent_id=supplier_order.key_crm_id,
-                             shop=order.shop, supplier=FAKE_SUPPLIER, products=[FakeProductSupplier()]),
+                             shop=order.shop, supplier=FAKE_SUPPLIER, products=[FakeProductSupplier()],
+                             manager=manager),
     ]
     realization_file = None
     for document in documents:
@@ -699,9 +763,11 @@ def check_and_process_unreturned_commission(order: Order1CBuyer, order_dict: dic
         logger.info(
             f'Start processing unreturned CPA commission or order commission for order {order.key_crm_id} ({prom_order.shop}: {order.source_uuid})'
         )
+        manager = get_document_manager(order.manager, prom_order)  # a cancelled order may have no manager in CRM
         order.products = [FakeProductBuyer()]
         order.proveden = True
-        msg = f'Заказ для учёта комиссии за заказ пром и (возможно) невозвращенной комиссии по просейл по заказу {prom_order.shop}: {order.source_uuid}'
+        order.manager = manager
+        msg =f'Заказ для учёта комиссии за заказ пром и (возможно) невозвращенной комиссии по просейл по заказу {prom_order.shop}: {order.source_uuid}'
         order.manager_comment = f'{order.manager_comment}\n{msg}' if order.manager_comment else msg
         process_new_buyer_order(order, session)
 
@@ -709,6 +775,7 @@ def check_and_process_unreturned_commission(order: Order1CBuyer, order_dict: dic
         supplier_order.products = [FakeProductSupplier()]
         supplier_order.proveden = True  # parsed from the cancelled CRM order it would be False
         supplier_order.supplier = FAKE_SUPPLIER
+        supplier_order.manager = manager
         supplier_order.tracking_code = TTN_SENT_BY_CAR
         supplier_order.send_sms = False
         process_new_supplier_order(supplier_order, session, send_update=False)
@@ -721,6 +788,7 @@ def check_and_process_unreturned_commission(order: Order1CBuyer, order_dict: dic
             supplier=f'Просейл {prom_order.shop}',
             products=products,
             shop=prom_order.shop,
+            manager=manager,
         )
         process_new_supplier_order(commission_order, session)
         make_postupleniye_for_commission_order(commission_order, session)
@@ -1385,6 +1453,9 @@ def process_delivery_fees(session: Session):
                 supplier=f'Просейл {record.shop}',
                 products=[ProductCommissionProSaleFreeDelivery(price=record.delivery_commission)],
                 shop=record.shop,
+                manager=get_document_manager(
+                    get_crm_order_manager(crm_reply), session.get(PromOrderDB, record.order_id)
+                ),
             )
             process_new_supplier_order(commission_order, session)
             make_postupleniye_for_commission_order(commission_order, session)

@@ -12,7 +12,8 @@ from parse.parse_constants import (
     shop_key_to_1c,
     status_key_group_to_db,
     paid_by_card_methods,
-    TTN_SENT_BY_CAR
+    TTN_SENT_BY_CAR,
+    FINANCIER_MANAGER,
 )
 from parse.process_xml import get_name_and_category_by_sku
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -241,7 +242,7 @@ class Order1CSupplierPromCommissionOrder(BaseModel):
     parent_id: str
     shop: Optional[str] = None
     products: list[ProductSupplier]
-    manager: str = Field(default='Финансист')
+    manager: str = Field(default=FINANCIER_MANAGER)  # sync_crm_1c passes the order manager, see get_document_manager
     manager_comment: Optional[str] = None
     tracking_code: Optional[str] = None
     supplier_id: Optional[str] = None
