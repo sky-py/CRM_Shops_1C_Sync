@@ -211,6 +211,11 @@ PROM_CPA_NOTICE_CHECK_MINUTES = 30
 PROM_CPA_NOTICE_HOURS = (9, 20)  # notices are sent only from 9:00 till 20:00 local time
 PROM_REFUND_EMAIL = 'sp@prom.ua'
 PROM_REFUND_EMAIL_DAYS = 14  # days after the buyer received the parcel to ask Prom for the commission by email
+# Prom refunds a kept ProSale commission by email without changing the order, so cancelled orders with the commission
+# kept are asked for directly: orders from the last PROM_CPA_REFUND_RECHECK_DAYS, every PROM_CPA_REFUND_RECHECK_MINUTES
+# within PROM_CPA_NOTICE_HOURS
+PROM_CPA_REFUND_RECHECK_DAYS = 90
+PROM_CPA_REFUND_RECHECK_MINUTES = 60
 
 prom_shops = [
     {

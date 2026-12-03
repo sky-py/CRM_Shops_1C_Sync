@@ -61,6 +61,8 @@ crm = KeyCRM(constants.CRM_API_KEY)
 parse_errors_orders_ids = []
 last_commission_backfill_date = None
 last_prom_cpa_notice_check: Optional[datetime] = None
+last_prom_cpa_refund_recheck: Optional[datetime] = None
+prom_cpa_refunds_seen: set[int] = set()  # Prom orders whose kept commission the last re-check saw refunded
 prom_clients = {shop['name']: PromClient(shop['token']) for shop in constants.prom_shops}
 prom_company_ids = {shop['name']: shop['company_id'] for shop in constants.prom_shops}
 product_sms_rules = {rule.key: rule for rule in constants.PRODUCT_SMS_RULES}
@@ -1102,6 +1104,125 @@ def run_prom_cpa_notices(session: Session) -> None:
         logger.error(f'Prom commission notices failed: {e}')
 
 
+PROM_CPA_REFUNDED = 'refunded'
+
+
+def find_kept_cpa_orders(session: Session) -> list[PromCPANoticeCandidate]:
+    """Cancelled Prom orders from the last PROM_CPA_REFUND_RECHECK_DAYS with the ProSale commission kept by our DB."""
+    since = datetime.now(timezone.utc) - timedelta(days=constants.PROM_CPA_REFUND_RECHECK_DAYS)
+    with session.begin():
+        prom_orders = (
+            session
+            .query(PromOrderDB)
+            .filter(
+                PromOrderDB.ordered_at >= since,
+                PromOrderDB.status == PromStatus.CANCELLED,
+                PromOrderDB.cpa_commission > 0,
+                PromOrderDB.cpa_is_refunded.isnot(True),
+            )
+            .all()
+        )
+        return [  # plain values: ORM objects expire after commit
+            PromCPANoticeCandidate(
+                p.order_id, p.shop, PROM_CPA_REFUNDED, p.ordered_at.astimezone().date(), p.claimed_by_name
+            )
+            for p in prom_orders
+        ]
+
+
+def book_missed_cpa_refund(c: PromCPANoticeCandidate, commission: float, session: Session) -> bool:
+    """Mark the commission refunded and queue the 1C return, as process_prom_orders does for a refund it sees.
+    Returns False if process_prom_orders has already done it."""
+    with session.begin():
+        prom_order = session.get(PromOrderDB, c.order_id)
+        if prom_order is None or prom_order.cpa_is_refunded:
+            return False
+        prom_order.cpa_is_refunded = True
+        if session.get(PromCPARefundOutbox, c.order_id) is None:
+            session.add(PromCPARefundOutbox(order_id=c.order_id, shop=c.shop, cpa_commission=commission))
+    return True
+
+
+def make_cpa_refunded_text(c: PromCPANoticeCandidate, crm_order_id: Optional[int], commission: float) -> str:
+    lines = [
+        '✅ Prom вернул комиссию ProSale по отменённому заказу',
+        '',
+        *make_prom_cpa_notice_header(c, crm_order_id),
+        f'Комиссия ProSale: {format_uah(commission)}',
+        '',
+        f'Возврат комиссии поставщику «Просейл {c.shop}» скрипт проведёт в 1С сам.',
+    ]
+    return '\n'.join(lines)
+
+
+def recheck_prom_cpa_refunds(session: Session) -> None:
+    """
+    Prom refunds a kept ProSale commission (e.g. after the manager's email for a received and cancelled order)
+    without changing the order's date_modified. process_prom_orders reads only orders modified within
+    PROM_TIME_INTERVAL_TO_CHECK_MIN, so it never sees such a refund, and the commission stays booked in 1C.
+    So every cancelled order whose commission our DB counts as kept is asked for with Prom API directly.
+    A refund is booked only when two checks in a row see it: when Prom refunds only a duplicate charge, the order
+    shows is_refunded=true for a while and then false again (see process_prom_orders.process_cpa_refund_revert).
+    The order goes to prom_cpa_queue, and process_cpa_refunds creates the 1C return as for any other refund.
+    """
+    global prom_cpa_refunds_seen
+    seen_now = set()
+    for c in find_kept_cpa_orders(session):
+        order_title = f'{c.shop}:{c.order_id}'
+        try:
+            prom_order = prom_clients[c.shop].get_order(c.order_id)
+        except Exception as e:
+            logger.info(f'Prom commission refund re-check: failed to get Prom order {order_title} | {e}')
+            if c.order_id in prom_cpa_refunds_seen:
+                seen_now.add(c.order_id)
+            continue
+        cpa = prom_order.get('cpa_commission') or {}
+        commission = float(cpa.get('amount') or 0)
+        if commission <= 0 or not cpa.get('is_refunded'):
+            continue
+        if c.order_id not in prom_cpa_refunds_seen:
+            seen_now.add(c.order_id)
+            logger.info(
+                f'Prom commission refund re-check: {order_title} refunded {commission}, waiting for the next check'
+            )
+            continue
+        if not book_missed_cpa_refund(c, commission, session):
+            continue
+
+        try:
+            crm_order = find_crm_order_by_prom_id(c.order_id)
+        except Exception as e:
+            logger.info(f'Prom commission refund re-check: failed to find CRM order for {order_title} | {e}')
+            crm_order = None
+        crm_order_id = crm_order['id'] if crm_order else None
+        text = make_cpa_refunded_text(c, crm_order_id, commission)
+        manager_tg = get_order_manager_tg(crm_order or {}, c.claimed_by_name)
+        if manager_tg is None:
+            text = f'Менеджер заказа не определён — перешлите ответственному.\n\n{text}'
+        logger.info(
+            f'Prom commission refund re-check: {order_title} refund queued, manager {manager_tg} notified => {text}'
+        )
+        send_orders_bot_message(text, [manager_tg] if manager_tg else [])
+    prom_cpa_refunds_seen = seen_now
+
+
+def run_prom_cpa_refund_recheck(session: Session) -> None:
+    global last_prom_cpa_refund_recheck
+    now = datetime.now()
+    start_hour, end_hour = constants.PROM_CPA_NOTICE_HOURS
+    if not start_hour <= now.hour < end_hour:
+        return
+    check_interval = timedelta(minutes=constants.PROM_CPA_REFUND_RECHECK_MINUTES)
+    if last_prom_cpa_refund_recheck is not None and now - last_prom_cpa_refund_recheck < check_interval:
+        return
+    last_prom_cpa_refund_recheck = now
+    try:
+        with redirect_stdout(rich_log.console_to_rich_log_redirector):
+            recheck_prom_cpa_refunds(session)
+    except Exception as e:
+        logger.error(f'Prom commission refund re-check failed: {e}')
+
+
 def is_product_of_sms_rule(product: ProductBuyer, rule: constants.ProductSmsRule) -> bool:
     """The product name is the parsed one: from the product feed by SKU (Ukrainian), else as in CRM."""
     if not (rule.sku_prefix or rule.sku_part) or not (rule.words or rule.name_parts):
@@ -1343,6 +1464,7 @@ def main():
     release_delayed_json_files()
     with Session_Sync() as session:
         process_orders(crm_orders, session, since=start_time)
+        run_prom_cpa_refund_recheck(session)  # before process_cpa_refunds: a found refund is booked in the same run
         process_cpa_refunds(session)
         process_cpa_refund_reverts(session)
         process_delivery_fees(session)
