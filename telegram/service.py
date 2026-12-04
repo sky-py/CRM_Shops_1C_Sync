@@ -13,9 +13,9 @@ class ClaimResult:
     claimed_at: datetime | None = None
 
 
-async def claim_ukrsalon_order(insales_id: int, manager_name: str) -> ClaimResult:
+async def claim_ukrsalon_order(shop_order_id: int, manager_name: str) -> ClaimResult:
     async with Session_async.begin() as session:
-        stmt = select(UkrsalonOrderDB).where(UkrsalonOrderDB.insales_id == insales_id).with_for_update()
+        stmt = select(UkrsalonOrderDB).where(UkrsalonOrderDB.shop_order_id == shop_order_id).with_for_update()
         order_db = (await session.execute(stmt)).scalar_one_or_none()
         if order_db is None:
             return ClaimResult(status='not_found')

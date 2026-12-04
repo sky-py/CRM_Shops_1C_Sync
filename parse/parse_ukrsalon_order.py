@@ -1,0 +1,160 @@
+"""An order of the Ukrsalon shop (OpenCart) as the shop's API gives it: GET /api/v1/orders/{id}, the list
+GET /api/v1/orders and the request «order.created» the shop sends itself (schema Order in <shop>/api/docs).
+OrderUkrsalon(**order) turns it into the order for KeyCRM: model_dump() has the same fields the order of the old
+site (InSales) had, without `marketing` (the shop does not tell where the buyer came from)."""
+
+from datetime import datetime
+from typing import Optional
+from common_funcs import international_phone
+from parse.parse_constants import (
+    UKRSALON_PAID_STATUS_ID,
+    PaymentStatus,
+    Status,
+    payment_ukrsalon_to_crm_id,
+    status_ukrsalon_to_db,
+)
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
+
+
+MAX_TEXT_LENGTH = 245
+DEFAULT_PAYMENT_CRM_ID = 5  # a payment method of the shop that has no method in the CRM
+
+
+def process_name(name: str | None) -> str:
+    return name.strip().capitalize() if name else ''
+
+
+def product_name(product: dict) -> str:
+    """Name with the options the buyer chose: «Диван Eridan (Матеріал: шкірозамінник)»"""
+    name = (product.get('name') or '').strip()
+    options = '; '.join(f'{o["name"]}: {o["value"]}' for o in product.get('options') or [])
+    return f'{name} ({options})'[:MAX_TEXT_LENGTH] if options else name
+
+
+def delivery_text(order: dict) -> str:
+    """Delivery in one line: «Нова Пошта: у відділення — м. Київ, Київська обл., Відділення №1: вул. …»"""
+    method = (order.get('shipping_method') or {}).get('name') or ''
+    address = order.get('shipping_address') or {}
+    parts = []
+    for key in ('zone', 'city', 'address_1', 'address_2'):
+        part = (address.get(key) or '').strip()
+        if part and part not in parts:
+            parts.append(part)
+    return ' — '.join(text for text in (method.strip(), ', '.join(parts)) if text)
+
+
+def is_order_paid(order: dict) -> bool:
+    """The order has (or had: the history comes with one order, not with the list) the status «Оплачено»"""
+    statuses = [order['status']['id']] + [row['status']['id'] for row in order.get('history') or []]
+    return UKRSALON_PAID_STATUS_ID in statuses
+
+
+class Client(BaseModel):
+    id: Optional[int] = Field(default=None, exclude=True)  # None: the buyer has no account in the shop
+    full_name: str
+    email: Optional[str] = Field(default=None)
+    phone: Optional[str] = Field(default=None)
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    @field_validator('email')
+    def empty_to_none(cls, value):
+        return value or None
+
+    @field_validator('phone')
+    def normalize_phone(cls, value):
+        return international_phone(value)
+
+
+class Product(BaseModel):
+    sku: Optional[str] = Field(default=None)
+    name: Optional[str] = Field(default=None)
+    price: float = Field(default=0)
+    quantity: int
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+
+class Shipping(BaseModel):
+    shipping_receive_point: str = Field(default='')
+
+    @field_validator('shipping_receive_point')
+    def cut_value(cls, value):
+        return value[:MAX_TEXT_LENGTH]
+
+
+class Payment(BaseModel):
+    payment_method_id: int
+    amount: float
+    status: str
+
+
+class OrderUkrsalon(BaseModel):
+    is_paid: bool = Field(exclude=True)
+    source_id: Optional[int] = Field(default=None)
+    source_uuid: int  # the order's number; in this shop it is also the order's id
+    manager_DB: Optional[int] = Field(default=None, exclude=True)  # the shop has no manager of an order
+    manager_id: Optional[int] = Field(default=None)
+    ordered_at: datetime
+    products: list[Product]
+    discount_amount: float = Field(default=0)
+    buyer: Client
+    buyer_comment: Optional[str] = Field(default=None)
+    shipping: Shipping
+    payments: list[Payment]
+    shop_order_id: int = Field(exclude=True)
+    total_price: float = Field(default=0, exclude=True)
+    status_id: int = Field(exclude=True)
+
+    @model_validator(mode='before')
+    @classmethod
+    def from_shop_order(cls, order: dict) -> dict:
+        customer = order['customer']
+        recipient = order.get('shipping_address') or {}
+        surname = process_name(recipient.get('lastname') or customer.get('lastname'))
+        name = process_name(recipient.get('firstname') or customer.get('firstname'))
+        is_paid = is_order_paid(order)
+        payment_code = ((order.get('payment_method') or {}).get('code') or '').split('.')[0]
+        return {
+            'is_paid': is_paid,
+            'source_uuid': order['id'],
+            'shop_order_id': order['id'],
+            'ordered_at': order['date_added'],  # the shop's own time (Kyiv), no time zone
+            'products': [
+                {
+                    'sku': product.get('sku'),
+                    'name': product_name(product),
+                    'price': product.get('price') or 0,
+                    'quantity': product['quantity'],
+                }
+                for product in order['products']
+            ],
+            # bonuses spent, a promo code: the lines of the order's totals that take money off
+            'discount_amount': round(-sum(row['value'] for row in order.get('totals') or [] if row['value'] < 0), 2),
+            'buyer': {
+                'id': customer.get('id'),
+                'full_name': f'{surname} {name}'.strip(),
+                'email': customer.get('email'),
+                'phone': customer.get('telephone'),
+            },
+            'buyer_comment': order.get('comment') or None,
+            'shipping': {'shipping_receive_point': delivery_text(order)},
+            'payments': [
+                {
+                    'payment_method_id': payment_ukrsalon_to_crm_id.get(payment_code, DEFAULT_PAYMENT_CRM_ID),
+                    'amount': order['total'],
+                    'status': PaymentStatus.PAID.value if is_paid else PaymentStatus.NOT_PAID.value,
+                }
+            ],
+            'total_price': order['total'],
+            'status_id': status_ukrsalon_to_db.get(order['status']['id'], Status.OTHER).value,
+        }
+
+    @field_validator('ordered_at', mode='before')
+    def format_date(cls, value):
+        order_datetime = value if isinstance(value, datetime) else datetime.fromisoformat(value)
+        return order_datetime.replace(tzinfo=None)
+
+    @field_serializer('ordered_at')
+    def serialize_ordered_at(self, value: datetime):
+        return value.strftime('%Y-%m-%d %H:%M:%S')
