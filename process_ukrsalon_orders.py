@@ -34,7 +34,7 @@ crm = KeyCRM(constants.CRM_API_KEY)
 reload_file = Path(__file__).with_suffix('.reload')
 PRODUCT_MIN_PRICE = 0.01
 SOURCE_UUID_TAKEN_ERROR = 'The source uuid has already been taken.'
-NOT_ACCEPTED_STATUSES = (Status.NEW.value, Status.PAID.value)  # no manager has taken the order yet
+NOT_ACCEPTED_STATUSES = (Status.NEW.value,)  # no manager has taken the order yet
 SAME_ORDER_MAX_DATES_DIFFERENCE_DAYS = 2
 API_KEY_PROBLEM = 0  # reported once, like a problem of an order
 

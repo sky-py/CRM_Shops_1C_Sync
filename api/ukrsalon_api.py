@@ -46,10 +46,20 @@ class UkrsalonShop:
         r.raise_for_status()
         return r.json()['data']
 
-    async def set_order_status(self, order_id: int | str, status_id: int, comment: str = '') -> dict:
-        """A new status, as if it was set in the shop's admin panel; the buyer gets no letter. Returns the order."""
-        r = await self._request(
-            'PATCH', f'/orders/{order_id}', {'status_id': status_id, 'comment': comment, 'notify': False}
-        )
+    async def update_order(
+        self, order_id: int | str, status_id: int | None = None, paid: bool | None = None, comment: str = ''
+    ) -> dict:
+        """A new status (as if it was set in the shop's admin panel; the buyer gets no letter) and / or the mark
+        paid / not paid — only what is given. Returns the order."""
+        data: dict = {}
+        if status_id is not None:
+            data['status_id'] = status_id
+        if paid is not None:
+            data['paid'] = paid
+        if not data:
+            raise ValueError('update_order: neither status_id nor paid is given')
+        if comment:
+            data['comment'] = comment
+        r = await self._request('PATCH', f'/orders/{order_id}', data)
         r.raise_for_status()
         return r.json()['data']

@@ -7,7 +7,6 @@ from datetime import datetime
 from typing import Optional
 from common_funcs import international_phone
 from parse.parse_constants import (
-    UKRSALON_PAID_STATUS_ID,
     PaymentStatus,
     Status,
     payment_ukrsalon_to_crm_id,
@@ -41,12 +40,6 @@ def delivery_text(order: dict) -> str:
         if part and part not in parts:
             parts.append(part)
     return ' — '.join(text for text in (method.strip(), ', '.join(parts)) if text)
-
-
-def is_order_paid(order: dict) -> bool:
-    """The order has (or had: the history comes with one order, not with the list) the status «Оплачено»"""
-    statuses = [order['status']['id']] + [row['status']['id'] for row in order.get('history') or []]
-    return UKRSALON_PAID_STATUS_ID in statuses
 
 
 class Client(BaseModel):
@@ -113,7 +106,9 @@ class OrderUkrsalon(BaseModel):
         recipient = order.get('shipping_address') or {}
         surname = process_name(recipient.get('lastname') or customer.get('lastname'))
         name = process_name(recipient.get('firstname') or customer.get('firstname'))
-        is_paid = is_order_paid(order)
+        # paid / not paid is the order's own field in the shop, not a status: the shop sets it when the buyer has paid
+        # online (LiqPay); a paid order goes to the CRM with a paid payment
+        is_paid = bool(order.get('paid'))
         payment_code = ((order.get('payment_method') or {}).get('code') or '').split('.')[0]
         return {
             'is_paid': is_paid,

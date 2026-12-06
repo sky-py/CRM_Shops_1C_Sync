@@ -12,7 +12,7 @@ from db.models import UkrsalonOrderDB
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from loguru import logger
-from parse.parse_constants import Status, status_db_to_ukrsalon, status_ukrsalon_to_db
+from parse.parse_constants import Status, status_db_to_ukrsalon
 from parse.parse_key_crm_order import OrderKeyCrmShort
 from process_ukrsalon_orders import OrderNotProcessed, process_order, send_message, ukrsalon
 from sqlalchemy import select
@@ -101,10 +101,24 @@ async def handle_exception(request: Request, e: Exception):
     return JSONResponse(status_code=500, content={'status': 'error', 'message': 'Internal Server Error'})
 
 
+def shop_order_changes(status: Status) -> tuple[int | None, bool | None]:
+    """What a status of the CRM means for the order in the shop — the rule the old site (InSales) had: the status
+    (parse_constants.status_db_to_ukrsalon: «Отправлен» of the CRM is «Оформлено» in the shop) and the mark
+    paid / not paid: a completed order is paid, a cancelled one is not, any other status leaves the mark as it is.
+    None: no change."""
+    status_id = status_db_to_ukrsalon.get(status)
+    if status == Status.SUCCESS:
+        return status_id, True
+    if status == Status.CANCELLED:
+        return status_id, False
+    return status_id, None
+
+
 async def update_order_in_shop(order_number: int, status: Status) -> None:
     """The status a manager set in the CRM goes to the order in the shop, where the buyer sees it (no letter is sent).
-    An order's number is its id in the shop: the orders moved from the old site (InSales) kept their numbers."""
-    status_id = status_db_to_ukrsalon.get(status)
+    An order's number is its id in the shop: the orders moved from the old site (InSales) kept their numbers.
+    Only what differs is written: a repeated webhook of the CRM adds nothing to the order's history in the shop."""
+    status_id, paid = shop_order_changes(status)
     if status_id is None:
         logger.info(f'Ukrsalon order {order_number}: CRM status {status.name} has no status in the shop, not updated')
         return
@@ -115,14 +129,20 @@ async def update_order_in_shop(order_number: int, status: Status) -> None:
         return
 
     shop_status_id = shop_order['status']['id']
-    shop_status = status_ukrsalon_to_db.get(shop_status_id)
-    # a paid order no manager has taken yet is still a new one for the CRM: «Оплачено» stays
-    if shop_status == status or (status == Status.NEW and shop_status == Status.PAID):
-        logger.info(f'Ukrsalon order {order_number} has status {shop_status_id} in the shop already, not updated')
+    shop_paid = bool(shop_order.get('paid'))
+    new_status_id = status_id if status_id != shop_status_id else None
+    new_paid = paid if paid is not None and paid != shop_paid else None
+    if new_status_id is None and new_paid is None:
+        logger.info(
+            f'Ukrsalon order {order_number} has status {shop_status_id}, paid {shop_paid} in the shop already, not updated'
+        )
         return
 
-    logger.info(f'START updating Ukrsalon order {order_number}: status {shop_status_id} -> {status_id}')
-    await ukrsalon.set_order_status(order_number, status_id)
+    logger.info(
+        f'START updating Ukrsalon order {order_number}: status {shop_status_id} -> {new_status_id or "the same"}, '
+        f'paid {shop_paid} -> {"the same" if new_paid is None else new_paid}'
+    )
+    await ukrsalon.update_order(order_number, status_id=new_status_id, paid=new_paid)
     logger.info(f'SUCCESS updating Ukrsalon order {order_number}')
 
 

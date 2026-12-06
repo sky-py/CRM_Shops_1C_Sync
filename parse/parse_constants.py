@@ -118,26 +118,23 @@ status_key_group_to_db = {
 }
 
 # Order statuses of the Ukrsalon shop (OpenCart; admin: Система → Локалізація → Статуси замовлень) -> status in DB.
-# A status that is not here is taken as Status.OTHER.
-UKRSALON_PAID_STATUS_ID = 17  # Оплачено: set by the shop itself when the buyer has paid online (LiqPay)
+# The shop has the five statuses of the old site (InSales) and no others. Paid / not paid is not a status there but
+# the order's own field `paid`. A status that is not here is taken as Status.OTHER.
 status_ukrsalon_to_db = {
     1: Status.NEW,  # Новий
-    UKRSALON_PAID_STATUS_ID: Status.PAID,  # Оплачено: paid, no manager has taken the order yet
     2: Status.ACCEPTED,  # Прийнято
     15: Status.PRODUCTION,  # Оформлено
-    3: Status.DISPATCHED,  # Відправлено
     5: Status.SUCCESS,  # Виконано
     7: Status.CANCELLED,  # Скасовано
-    8: Status.CANCELLED,  # Відхилено
-    16: Status.CANCELLED,  # Анульовано
 }
 
-# Status of a CRM order -> the status the order gets in the shop (start_in_server.py, /key_crm)
+# Status of the CRM -> status of the order in the shop: the same rule the old site had. «Отправлен» of the CRM is
+# «Оформлено» in the shop (the shop has no «sent» status); the order becomes «Виконано» when the CRM says so.
 status_db_to_ukrsalon = {
     Status.NEW: 1,
     Status.ACCEPTED: 2,
     Status.PRODUCTION: 15,
-    Status.DISPATCHED: 3,
+    Status.DISPATCHED: 15,
     Status.SUCCESS: 5,
     Status.CANCELLED: 7,
 }
