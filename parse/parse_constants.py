@@ -5,7 +5,8 @@ insta_ukrsalon_crm_id = 5  # Ідентифікатор джерела Инст�
 # Where the buyer of the Ukrsalon shop came from (the order's `source` in the shop's API: the UTM label utm_source, and
 # when the link had no labels — the site he came from) that makes the order an order of «Insta УкрСалон». The owner's
 # list of 2026-12-07; Facebook is NOT Instagram. is_instagram_source() in parse_ukrsalon_order.py compares with it.
-INSTAGRAM_SOURCES = ('instagram.com', 'l.instagram.com', 'insta', 'instagram')
+# «ig» is what Meta's advertising writes for Instagram when the link has utm_source={{site_source_name}} («fb» is Facebook).
+INSTAGRAM_SOURCES = ('instagram.com', 'l.instagram.com', 'insta', 'instagram', 'ig')
 sku_to_name_xml_file = 'c:/Quad Solutions/files/1_ main/ukrstil_ua.xml'
 TTN_SENT_BY_CAR = '00000000000000'
 FAKE_SUPPLIER = 'Фиктивный поставщик'
