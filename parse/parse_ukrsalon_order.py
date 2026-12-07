@@ -1,22 +1,31 @@
 """An order of the Ukrsalon shop (OpenCart) as the shop's API gives it: GET /api/v1/orders/{id}, the list
 GET /api/v1/orders and the request «order.created» the shop sends itself (schema Order in <shop>/api/docs).
 OrderUkrsalon(**order) turns it into the order for KeyCRM: model_dump() has the same fields the order of the old
-site (InSales) had, without `marketing` (the shop does not tell where the buyer came from)."""
+site (InSales) had. `marketing` — where the buyer came from — is the order's `source` of the shop: the last visit
+before the order that had a source (UTM labels in the link, or another site the buyer came from)."""
 
 from datetime import datetime
 from typing import Optional
 from common_funcs import international_phone
 from parse.parse_constants import (
+    INSTAGRAM_SOURCES,
     PaymentStatus,
     Status,
     payment_ukrsalon_to_crm_id,
     status_ukrsalon_to_db,
 )
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_serializer, model_validator
 
 
 MAX_TEXT_LENGTH = 245
 DEFAULT_PAYMENT_CRM_ID = 5  # a payment method of the shop that has no method in the CRM
+
+
+def is_instagram_source(source: str | None) -> bool:
+    """The buyer came from Instagram: the source is one of INSTAGRAM_SOURCES or has the word «instagram» in it
+    (m.instagram.com, instagram_stories — the rule the old site's orders were judged by). Facebook is not Instagram."""
+    source = (source or '').strip().lower()
+    return source in INSTAGRAM_SOURCES or 'instagram' in source
 
 
 def process_name(name: str | None) -> str:
@@ -82,6 +91,27 @@ class Payment(BaseModel):
     status: str
 
 
+class Utm(BaseModel):
+    """Where the buyer came from, as the CRM's order takes it (`marketing`). utm_source is always sent ('' — not
+    known), as it was for the old site; the other labels only when the link had them."""
+
+    utm_source: str = Field(default='')
+    utm_medium: Optional[str] = Field(default=None)
+    utm_campaign: Optional[str] = Field(default=None)
+    utm_content: Optional[str] = Field(default=None)
+    utm_term: Optional[str] = Field(default=None)
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    @field_validator('*', mode='before')
+    def cut_value(cls, value):
+        return value[:MAX_TEXT_LENGTH] if isinstance(value, str) else value
+
+    @model_serializer(mode='wrap')
+    def without_empty(self, handler):
+        return {key: value for key, value in handler(self).items() if value is not None}
+
+
 class OrderUkrsalon(BaseModel):
     is_paid: bool = Field(exclude=True)
     source_id: Optional[int] = Field(default=None)
@@ -95,6 +125,7 @@ class OrderUkrsalon(BaseModel):
     buyer_comment: Optional[str] = Field(default=None)
     shipping: Shipping
     payments: list[Payment]
+    marketing: Utm = Field(default_factory=Utm)
     shop_order_id: int = Field(exclude=True)
     total_price: float = Field(default=0, exclude=True)
     status_id: int = Field(exclude=True)
@@ -110,6 +141,9 @@ class OrderUkrsalon(BaseModel):
         # online (LiqPay); a paid order goes to the CRM with a paid payment
         is_paid = bool(order.get('paid'))
         payment_code = ((order.get('payment_method') or {}).get('code') or '').split('.')[0]
+        # where the buyer came from: the UTM labels of the link; a link without labels — the site he came from
+        # (l.instagram.com, www.google.com) stands for utm_source, as the old site's «first source» did
+        source = order.get('source') or {}
         return {
             'is_paid': is_paid,
             'source_uuid': order['id'],
@@ -141,9 +175,17 @@ class OrderUkrsalon(BaseModel):
                     'status': PaymentStatus.PAID.value if is_paid else PaymentStatus.NOT_PAID.value,
                 }
             ],
+            'marketing': {
+                'utm_source': source.get('utm_source') or source.get('referrer') or '',
+                **{key: source.get(key) or None for key in ('utm_medium', 'utm_campaign', 'utm_content', 'utm_term')},
+            },
             'total_price': order['total'],
             'status_id': status_ukrsalon_to_db.get(order['status']['id'], Status.OTHER).value,
         }
+
+    @property
+    def from_instagram(self) -> bool:
+        return is_instagram_source(self.marketing.utm_source)
 
     @field_validator('ordered_at', mode='before')
     def format_date(cls, value):

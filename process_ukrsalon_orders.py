@@ -18,7 +18,7 @@ from db.db_init_async import AsyncSession, Session_async, create_tables
 from db.models import UkrsalonOrderDB
 from exceptions import response_details_from_exception
 from loguru import logger
-from parse.parse_constants import Status, status_ukrsalon_to_db, ukrsalon_crm_id
+from parse.parse_constants import Status, insta_ukrsalon_crm_id, status_ukrsalon_to_db, ukrsalon_crm_id
 from parse.parse_ukrsalon_order import OrderUkrsalon
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -187,7 +187,8 @@ async def process_order(order_dict: dict, session: AsyncSession) -> tuple[OrderU
         report_problem(number, f'Error parsing Ukrsalon order {number}: {e}')
         raise OrderNotProcessed(number) from e
     logger.info(f'Got new order {order.source_uuid} => {order}')
-    order.source_id = ukrsalon_crm_id
+    # the CRM's source of the order: «Insta УкрСалон» for a buyer who came from Instagram, else «УкрСалон»
+    order.source_id = insta_ukrsalon_crm_id if order.from_instagram else ukrsalon_crm_id
     crm_reply = await create_or_get_crm_order(order)
     if crm_reply is None:
         raise OrderNotProcessed(number)
