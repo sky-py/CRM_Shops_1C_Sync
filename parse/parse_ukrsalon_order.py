@@ -78,11 +78,24 @@ class Product(BaseModel):
 
 
 class Shipping(BaseModel):
+    """The delivery: one line of it, and the recipient when he is not the buyer («Інший отримувач» of the shop's
+    checkout, its `nova_poshta.other_recipient`) — the CRM's recipient fields; none sent when the buyer receives."""
+
     shipping_receive_point: str = Field(default='')
+    recipient_full_name: Optional[str] = Field(default=None)
+    recipient_phone: Optional[str] = Field(default=None)
 
     @field_validator('shipping_receive_point')
     def cut_value(cls, value):
         return value[:MAX_TEXT_LENGTH]
+
+    @field_validator('recipient_phone')
+    def normalize_phone(cls, value):
+        return international_phone(value) if value else None
+
+    @model_serializer(mode='wrap')
+    def without_empty(self, handler):
+        return {key: value for key, value in handler(self).items() if value is not None}
 
 
 class Payment(BaseModel):
@@ -135,8 +148,14 @@ class OrderUkrsalon(BaseModel):
     def from_shop_order(cls, order: dict) -> dict:
         customer = order['customer']
         recipient = order.get('shipping_address') or {}
-        surname = process_name(recipient.get('lastname') or customer.get('lastname'))
-        name = process_name(recipient.get('firstname') or customer.get('firstname'))
+        # the buyer is the customer; the delivery's name only when the order has none of his
+        surname = process_name(customer.get('lastname') or recipient.get('lastname'))
+        name = process_name(customer.get('firstname') or recipient.get('firstname'))
+        shipping = {'shipping_receive_point': delivery_text(order)}
+        if (order.get('nova_poshta') or {}).get('other_recipient'):
+            # «Інший отримувач»: someone else gets the parcel — his name and phone are the delivery's
+            recipient_name = f'{process_name(recipient.get("lastname"))} {process_name(recipient.get("firstname"))}'.strip()
+            shipping |= {'recipient_full_name': recipient_name or None, 'recipient_phone': recipient.get('telephone') or None}
         # paid / not paid is the order's own field in the shop, not a status: the shop sets it when the buyer has paid
         # online (LiqPay); a paid order goes to the CRM with a paid payment
         is_paid = bool(order.get('paid'))
@@ -167,7 +186,7 @@ class OrderUkrsalon(BaseModel):
                 'phone': customer.get('telephone'),
             },
             'buyer_comment': order.get('comment') or None,
-            'shipping': {'shipping_receive_point': delivery_text(order)},
+            'shipping': shipping,
             'payments': [
                 {
                     'payment_method_id': payment_ukrsalon_to_crm_id.get(payment_code, DEFAULT_PAYMENT_CRM_ID),
