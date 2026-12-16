@@ -1342,7 +1342,7 @@ def make_product_sms_text(rule: constants.ProductSmsRule, shop_sql_id: int, sess
             shop=get_product_sms_shop_value(constants.PRODUCT_SMS_SHOP_SLUGS, shop_sql_id, 'page'),
             share_host=get_product_sms_shop_value(constants.PRODUCT_SMS_SHARE_HOSTS, shop_sql_id, 'share subdomain'),
         )
-    link = get_short_link(long_url, session) if rule.short_link else long_url
+    link = get_short_link(long_url, session)
     if rule.link_without_https:
         link = link.removeprefix('https://').removeprefix('http://')
     shop_name = ''

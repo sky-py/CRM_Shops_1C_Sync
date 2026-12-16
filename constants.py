@@ -77,7 +77,7 @@ class ProductSmsRule:
     All are compared in any case. A rule needs at least one SKU and one name condition, else it never matches.
     The name is the one the 1C sync uses: from the product feed by SKU (Ukrainian), else as in CRM."""
     key: str  # kept in table sent_sms as the rule name: don't change it after the rule was used
-    text: str  # '{link}' -> `link` (its TinyURL if short_link), '{shop_name}' -> shop name of PRODUCT_SMS_SHOP_NAMES
+    text: str  # '{link}' -> TinyURL short link of `link`, '{shop_name}' -> shop name of PRODUCT_SMS_SHOP_NAMES
     link: str  # '{shop}' -> shop slug of PRODUCT_SMS_SHOP_SLUGS, '{share_host}' -> PRODUCT_SMS_SHARE_HOSTS
     sku_prefix: str = ''
     sku_part: str = ''
@@ -85,7 +85,6 @@ class ProductSmsRule:
     name_parts: tuple[str, ...] = ()
     exclude_words: tuple[str, ...] = ()
     exclude_name_parts: tuple[str, ...] = ()
-    short_link: bool = True  # False: the link goes into the SMS as it is (pages on the shop's own share subdomain)
     link_without_https: bool = False  # 'tinyurl.com/…' instead of 'https://tinyurl.com/…', 8 characters shorter
 
 
@@ -116,11 +115,8 @@ PRODUCT_SMS_RULES: tuple[ProductSmsRule, ...] = (
         sku_part='fusion',
         name_parts=('fusion',),
         exclude_name_parts=('фільтр', 'гофр', 'насадк'),  # filters, hose, nozzle: accessories, not the hood
-        # 2 SMS, Б'юті-Маркет 3 (135 characters; 127 without https://, but http://share.ukrsalon.com.ua doesn't answer,
-        # so a link without https:// may not open on a phone that adds http://)
-        text='Дякуємо, що обрали {shop_name}! Гід з експлуатації та догляду за витяжкою Fusion {link}',
-        link='https://{share_host}/fusion_{shop}.html',  # pages: share_pages/make_share_pages.py
-        short_link=False,  # the shop's own domain in the SMS, not TinyURL
+        text='Дякуємо, що обрали {shop_name}! Гід з експлуатації та догляду за витяжкою Fusion {link}',  # 2 SMS
+        link='https://{share_host}/fusion_{shop}.html',  # pages: share_pages/make_share_pages.py; short links below
     ),
 )
 # shop_sql_id (as for TTN SMS, it also picks the SMS sender name) -> shop slug in the links of the shop's own pages
@@ -135,9 +131,16 @@ PRODUCT_SMS_SHARE_HOSTS = {
 }
 # shop_sql_id -> shop name in SMS texts
 PRODUCT_SMS_SHOP_NAMES = {1: 'Укрсалон', 2: 'УкрСтиль', 3: "Б'юті-Маркет", 4: 'Клімазон', 5: 'Красуня'}
-# Short links made by hand: used as they are, TinyURL isn't asked for them. The Fusion guide links that were here
-# (https://share.ukrsalon.com.ua/fusion_<shop>.html) are no longer shortened: the SMS has the shop's share subdomain
-SHORT_LINKS: dict[str, str] = {}
+# Short links made by hand: used as they are, TinyURL isn't asked for them.
+# Fusion guide of each shop on the shop's own share subdomain (made 2026-12-16; the Укрсалон one is the old link:
+# TinyURL gave it back for the same long link)
+SHORT_LINKS = {
+    'https://share.ukrsalon.com.ua/fusion_ukrsalon.html': 'https://tinyurl.com/4mrpfz24',
+    'https://share.ukrstil.com/fusion_ukrstil.html': 'https://tinyurl.com/mpkxu9bz',
+    'https://share.beauty-market.com.ua/fusion_beauty.html': 'https://tinyurl.com/bp9a9jsu',
+    'https://share.klimazon.com/fusion_klimazon.html': 'https://tinyurl.com/mtj99ay6',
+    'https://share.krasunia.com/fusion_krasunia.html': 'https://tinyurl.com/5ywc3nma',
+}
 # SMS is not sent while the order (the CRM order or sub-order that has the product) is in these stage groups
 PRODUCT_SMS_EXCLUDED_STAGE_GROUP_IDS = (
     CRM_ORDER_NEW_STAGE_GROUP_ID,
