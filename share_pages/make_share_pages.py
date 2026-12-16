@@ -1,7 +1,8 @@
-"""Writes the customer guide pages into the share folder, one copy per shop: <guide>_<shop>.html, served at
-https://share.ukrsalon.com.ua/<guide>_<shop>.html. A copy differs only in the shop name, logo and site: {{BRAND}},
-{{LOGO}}, {{LOGO_W}}, {{LOGO_H}}, {{SITE}} in the template. Logos are PNG files in <out_dir>/img (put there by hand,
-not in git).
+"""Writes the customer guide pages into the share folder, one copy per shop: <guide>_<shop>.html. Every shop's share
+subdomain (constants.PRODUCT_SMS_SHARE_HOSTS: share.ukrsalon.com.ua, share.ukrstil.com, ...) serves this same folder,
+and the SMS links each shop's page on that shop's subdomain, e.g. share.ukrstil.com/fusion_ukrstil.html.
+A copy differs only in the shop name, logo and site: {{BRAND}}, {{LOGO}}, {{LOGO_W}}, {{LOGO_H}}, {{SITE}} in the
+template. Logos are PNG files in <out_dir>/img (put there by hand, not in git).
 
     python share_pages/make_share_pages.py [out_dir]
 
