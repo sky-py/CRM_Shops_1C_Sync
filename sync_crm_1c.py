@@ -52,7 +52,7 @@ from parse.parse_key_crm_order import (
 from retry import retry
 from send_sms import DO_SEND_SMS, alpha_names, is_sms_accepted, send_sms, send_ttn_sms
 from sqlalchemy import or_
-from telegram.sender_sync import send_orders_bot_message, send_service_tg_message
+from telegram.sender_sync import send_salon_bot_message, send_service_tg_message
 from tools.rich_log import RichLog
 from tools.tinyurl import shorten
 
@@ -901,7 +901,7 @@ def notify_cancelled_after_1c(order: Order1CBuyer, order_dict: dict, session: Se
     if manager_tg is None:
         text = f'Менеджер заказа не определён — перешлите ответственному.\n\n{text}'
     logger.info(f'Order {order.key_crm_id} cancelled after it was sent to 1C, manager {manager_tg} notified => {text}')
-    send_orders_bot_message(text, [manager_tg] if manager_tg else [])
+    send_salon_bot_message(text, [manager_tg] if manager_tg else [])
 
 
 PROM_CPA_NOT_SHIPPED = 'not_shipped'
@@ -1084,7 +1084,7 @@ def send_prom_cpa_notices(session: Session) -> None:
         with session.begin():
             session.add(PromCPANoticeDB(order_id=c.order_id, kind=c.kind, shop=c.shop))
         logger.info(f'Prom commission notice {c.kind} for {order_title}, manager {manager_tg} notified => {text}')
-        send_orders_bot_message(text, [manager_tg] if manager_tg else [])
+        send_salon_bot_message(text, [manager_tg] if manager_tg else [])
 
 
 def run_prom_cpa_notices(session: Session) -> None:
@@ -1202,7 +1202,7 @@ def recheck_prom_cpa_refunds(session: Session) -> None:
         logger.info(
             f'Prom commission refund re-check: {order_title} refund queued, manager {manager_tg} notified => {text}'
         )
-        send_orders_bot_message(text, [manager_tg] if manager_tg else [])
+        send_salon_bot_message(text, [manager_tg] if manager_tg else [])
     prom_cpa_refunds_seen = seen_now
 
 
