@@ -205,8 +205,16 @@ manager_crm_to_tg: dict[int, int] = {
     32: oksana_tg,  # Оксана
 }
 # ================================================== UKRSALON =============================================
-UKRSALON_URL = get_env('UKRSALON_URL')
-TIME_TO_SLEEP_INSALES_CRM = 10  # sec
+# The shop is on OpenCart (before the move: InSales). It sends every new order itself to start_in_server.py
+# (/ukrsalon_orders); process_ukrsalon_orders.py asks the shop's API for the orders that did not arrive that way.
+# These variables are checked by the two scripts that need them, not here: the other scripts work without them.
+UKRSALON_API_URL = os.getenv('UKRSALON_API_URL', '')  # https://<shop>/api/v1
+UKRSALON_API_KEY = os.getenv('UKRSALON_API_KEY', '')  # key of the shop's API user `ukrsalon`
+UKRSALON_PUSH_SECRET = os.getenv('UKRSALON_PUSH_SECRET', '')  # the shop signs the orders it sends with this key
+UKRSALON_ADMIN_URL = os.getenv('UKRSALON_ADMIN_URL', '')  # the shop's admin panel, for the link in a notice; optional
+TIME_TO_SLEEP_UKRSALON_CRM = 60  # sec
+UKRSALON_NEW_ORDERS_DAYS = 7  # the API is asked for orders created in these last days; older ones are never new
+UKRSALON_NEW_ORDERS_MAX_PAGES = 10  # pages of 50 orders read at once when everything read so far was new
 # ================================================= PROM =============================================
 PROM_SLEEP_TIME = 5  # sec
 PROM_STOP_TRIES_AFTER_DELAY_SEC = 2500  # sec

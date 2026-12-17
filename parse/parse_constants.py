@@ -2,6 +2,11 @@ from enum import Enum, StrEnum
 
 ukrsalon_crm_id = 10  # Ідентифікатор джерела Укрсалон
 insta_ukrsalon_crm_id = 5  # Ідентифікатор джерела Инстаграм Укрсалон
+# Where the buyer of the Ukrsalon shop came from (the order's `source` in the shop's API: the UTM label utm_source, and
+# when the link had no labels — the site he came from) that makes the order an order of «Insta УкрСалон». The owner's
+# list of 2026-12-07; Facebook is NOT Instagram. is_instagram_source() in parse_ukrsalon_order.py compares with it.
+# «ig» is what Meta's advertising writes for Instagram when the link has utm_source={{site_source_name}} («fb» is Facebook).
+INSTAGRAM_SOURCES = ('instagram.com', 'l.instagram.com', 'insta', 'instagram', 'ig')
 sku_to_name_xml_file = 'c:/Quad Solutions/files/1_ main/ukrstil_ua.xml'
 TTN_SENT_BY_CAR = '00000000000000'
 FAKE_SUPPLIER = 'Фиктивный поставщик'
@@ -69,17 +74,6 @@ status_horoshop_to_db = {
     6: PromStatus.DISPATCHED,
 }
 
-manager_insales_to_db = {   # TODO 1
-    798545: 12,   # Alexandra
-    192279: 2,   # Vika
-    1245660: 3,  # Natasha
-    1252475: 4,  # Lida
-    156590: 6,  # Olena
-    6234371: 15,  # Євгенія
-    6246059: 16,  # Оксана
-    # 4760402: 9,  # Lilya Tovaroved
-}
-
 manager_key_to_db = {    # TODO 2
     4: 1,   # Ira
     5: 2,   # Vika
@@ -128,17 +122,26 @@ status_key_group_to_db = {
     4: Status.DISPATCHED   # Отправлен -> Оформлен
 }
 
-status_insales_to_db = {
-    'declined': Status.CANCELLED,
-    'dispatched': Status.SUCCESS,
-    'new': Status.NEW,
-    'accepted': Status.ACCEPTED,
-    'approved': Status.PRODUCTION     # Оформлен
+# Order statuses of the Ukrsalon shop (OpenCart; admin: Система → Локалізація → Статуси замовлень) -> status in DB.
+# The shop has the five statuses of the old site (InSales) and no others. Paid / not paid is not a status there but
+# the order's own field `paid`. A status that is not here is taken as Status.OTHER.
+status_ukrsalon_to_db = {
+    1: Status.NEW,  # Новий
+    2: Status.ACCEPTED,  # Прийнято
+    15: Status.PRODUCTION,  # Оформлено
+    5: Status.SUCCESS,  # Виконано
+    7: Status.CANCELLED,  # Скасовано
 }
 
-financial_status_to_db = {
-    'pending': False,
-    'paid': True
+# Status of the CRM -> status of the order in the shop: the same rule the old site had. «Отправлен» of the CRM is
+# «Оформлено» in the shop (the shop has no «sent» status); the order becomes «Виконано» when the CRM says so.
+status_db_to_ukrsalon = {
+    Status.NEW: 1,
+    Status.ACCEPTED: 2,
+    Status.PRODUCTION: 15,
+    Status.DISPATCHED: 15,
+    Status.SUCCESS: 5,
+    Status.CANCELLED: 7,
 }
 
 shop_key_to_1c = {
@@ -170,30 +173,21 @@ shop_crm_id_to_sql_shop_id = {  # CRM order source -> shop in the TTN DB; also p
 }
 
 
-payment_insales_to_crm_id = {
-    'Оплата по счёту': 8,
-    'Оплата за рахунком': 8,
-    'Выставление счета для юр.лиц в Украине': 8,
-    'Виставлення рахунку на юр.осіб в Україні': 8,
-    'Рассрочка Плати позже': 9,
-    'Розстрочка від сервісу "Плати пізніше"': 9,
-    'Наложенным платежом': 6,
-    'Накладеним платежем': 6,
-    'Банковской картой / Приват24 / LiqPay/ Google Pay/ Apple Pay': 11,
-    'Банківською картою / Приват24 / LiqPay/ Google Pay/ Apple Pay': 11,
-    'МоноБанк Оплата Частями': 17,
-    'Монобанк - "Купівля Частинами"': 17,
-    'ПриватБанк  Оплата Частями': 12,
-    'ПриватБанк - "Оплата Частинами"': 12,
-    'ПриватБанк Мгновенная рассрочка': 14,
-    'ПриватБанк - "Миттєва розстрочка"': 14,
-    'А-Банк   Оплата Частями': 23,
-    'А-Банк - "Оплата Частинами"': 23,
-    'Альфа-банк Оплата Частями': 22,
-    'Альфа-банк - Оплата Частинами': 22,
-    'Укрсиббанк Оплата Частями': 21,
-    'Оплата Частинами від Укрсиббанка': 21,
-
+# Payment method of the Ukrsalon shop (the code of the method in an order, before the dot) -> payment method of the CRM.
+# The ids are the ones the same methods had on the old site (InSales), where they were found by the method's title.
+# A method that is not here goes to the CRM as method 5, as it did on the old site:
+# ukrsalon_pumb_parts (ПУМБ), ukrsalon_otp_parts (ОТП Банк), ukrsalon_izi_parts (izibank).
+payment_ukrsalon_to_crm_id = {
+    'ukrsalon_invoice': 8,  # Оплата за рахунком
+    'ukrsalon_paylater': 9,  # Розстрочка «Плати пізніше»
+    'ukrsalon_cod': 6,  # Накладеним платежем
+    'ukrsalon_card': 11,  # Банківською картою / Приват24 / LiqPay / Google Pay / Apple Pay
+    'ukrsalon_mono_parts': 17,  # Монобанк «Купівля частинами»
+    'ukrsalon_privat_parts': 12,  # ПриватБанк «Оплата частинами»
+    'ukrsalon_privat_instant': 14,  # ПриватБанк «Миттєва розстрочка»
+    'ukrsalon_abank_parts': 23,  # А-Банк «Оплата частинами»
+    'ukrsalon_sense_parts': 22,  # Сенс Банк (the former Альфа-Банк) «Оплата частинами»
+    'ukrsalon_ukrsib_parts': 21,  # Укрсиббанк «Оплата частинами»
 }
 
 

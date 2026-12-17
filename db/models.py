@@ -20,11 +20,13 @@ class UkrsalonOrderDB(Base):
     is_accepted = Column(Boolean, default=False)
     claimed_by_name = Column(String, nullable=True, default=None)
     claimed_at = Column(DateTime, nullable=True, default=None)
-    insales_id = Column(Integer, unique=True)
+    # The order's id in the shop. The column keeps its old name: until the shop moved to OpenCart it held the id of
+    # the order on InSales (4 119 728 and more). On OpenCart an order's id is its number, the same as source_uuid.
+    shop_order_id = Column('insales_id', Integer, unique=True)
     json = Column(JSONB)
 
     def __repr__(self):
-        return (f'{self.id} Insales:{self.source_uuid} KeyCRM:{self.key_crm_id} Manager:{self.manager_id} '
+        return (f'{self.id} Ukrsalon:{self.source_uuid} KeyCRM:{self.key_crm_id} Manager:{self.manager_id} '
                 f'Date:{self.ordered_at} Status:{self.status_id} Paid:{self.is_paid}')
 
 
