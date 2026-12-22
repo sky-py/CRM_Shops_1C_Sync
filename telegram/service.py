@@ -11,6 +11,7 @@ class ClaimResult:
     status: Literal['accepted', 'already_claimed', 'not_found']
     claimed_by_name: str | None = None
     claimed_at: datetime | None = None
+    is_in_crm: bool = False  # Ukrsalon: the order went to the CRM before, without this manager
 
 
 async def claim_ukrsalon_order(shop_order_id: int, manager_name: str) -> ClaimResult:
@@ -27,7 +28,12 @@ async def claim_ukrsalon_order(shop_order_id: int, manager_name: str) -> ClaimRe
         order_db.claimed_by_name = manager_name
         order_db.claimed_at = datetime.now()
         await session.flush()
-        return ClaimResult(status='accepted', claimed_by_name=order_db.claimed_by_name, claimed_at=order_db.claimed_at)
+        return ClaimResult(
+            status='accepted',
+            claimed_by_name=order_db.claimed_by_name,
+            claimed_at=order_db.claimed_at,
+            is_in_crm=order_db.key_crm_id is not None,
+        )
 
 
 async def claim_prom_order(order_id: int, shop_name: str, manager_name: str) -> ClaimResult:

@@ -6,6 +6,7 @@ from loguru import logger
 from parse.parse_constants import Shops
 from telegram.sender import send_tg_message_to_managers
 from telegram.service import claim_prom_order, claim_ukrsalon_order
+from ukrsalon_to_crm import try_to_send_order_to_crm
 
 router = Router()
 
@@ -58,8 +59,13 @@ async def claim_order_handler(callback: CallbackQuery) -> None:
         return
 
     if result.status == 'accepted':
-        await safe_answer_callback(callback)
+        if result.is_in_crm:  # nobody took it in the first seconds; the CRM lets no program set the manager afterwards
+            await safe_answer_callback(callback, 'Заказ уже в CRM без менеджера. Укажите себя в нём вручную.')
+        else:
+            await safe_answer_callback(callback)
         await send_tg_message_to_managers(f'{result.claimed_by_name} приняла {order_title}')
+        if source == 'ukrsalon' and not result.is_in_crm:
+            await try_to_send_order_to_crm(order_id)
         return
 
     if result.status == 'already_claimed':

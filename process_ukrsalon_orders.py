@@ -1,4 +1,5 @@
-"""New orders of the Ukrsalon shop (OpenCart) -> KeyCRM, the DB and a notice to managers in Telegram.
+"""New orders of the Ukrsalon shop (OpenCart) -> the DB and a notice to managers in Telegram. An order goes to KeyCRM
+as soon as a manager takes it, or without a manager if nobody did in the first seconds (ukrsalon_to_crm.py).
 An order comes in one of two ways and is taken once, whichever is first:
   - the shop sends every new order itself, at once: start_in_server.py, /ukrsalon_orders -> process_order();
   - this script asks the shop's API for its last orders once a minute and takes the ones that did not arrive
@@ -11,14 +12,12 @@ from datetime import datetime, timedelta
 from pathlib import Path
 import constants
 import httpx
-from api.key_crm_api import KeyCRM
 from api.ukrsalon_api import ORDERS_PER_PAGE, UkrsalonShop
 from config.logging import logger_init
 from db.db_init_async import AsyncSession, Session_async, create_tables
 from db.models import UkrsalonOrderDB
-from exceptions import response_details_from_exception
 from loguru import logger
-from parse.parse_constants import Status, insta_ukrsalon_crm_id, status_ukrsalon_to_db, ukrsalon_crm_id
+from parse.parse_constants import Status, status_ukrsalon_to_db
 from parse.parse_ukrsalon_order import OrderUkrsalon
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -26,14 +25,12 @@ from telegram.bot import close_bot_session
 from telegram.sender import send_notification
 from telegram.types import Notification
 from tools.rich_log import RichLog
+from ukrsalon_to_crm import send_to_crm_after_wait, send_waiting_orders_to_crm
 
 
 ukrsalon = UkrsalonShop(constants.UKRSALON_API_URL, constants.UKRSALON_API_KEY)
-crm = KeyCRM(constants.CRM_API_KEY)
 
 reload_file = Path(__file__).with_suffix('.reload')
-PRODUCT_MIN_PRICE = 0.01
-SOURCE_UUID_TAKEN_ERROR = 'The source uuid has already been taken.'
 NOT_ACCEPTED_STATUSES = (Status.NEW.value,)  # no manager has taken the order yet
 SAME_ORDER_MAX_DATES_DIFFERENCE_DAYS = 2
 API_KEY_PROBLEM = 0  # reported once, like a problem of an order
@@ -54,8 +51,8 @@ def report_problem(number: int, text: str) -> None:
         logger.error(text)
 
 
-async def send_message(order: OrderUkrsalon, key_crm_id: int):
-    message_text = generate_message_text(order, key_crm_id)
+async def send_message(order: OrderUkrsalon):
+    message_text = generate_message_text(order)
     await send_notification(
         Notification(
             source='ukrsalon',
@@ -68,7 +65,7 @@ async def send_message(order: OrderUkrsalon, key_crm_id: int):
     )
 
 
-def generate_message_text(order: OrderUkrsalon, key_crm_id: int) -> str:
+def generate_message_text(order: OrderUkrsalon) -> str:
     send_text = (
         f'НОВЫЙ заказ {order.source_uuid} на Укрсалоне =>\n'
         f'Сумма: {round(order.total_price)} грн.\n'
@@ -78,74 +75,7 @@ def generate_message_text(order: OrderUkrsalon, key_crm_id: int) -> str:
     if constants.UKRSALON_ADMIN_URL:
         admin_url = constants.UKRSALON_ADMIN_URL.rstrip('/')
         send_text += f'Админка: {admin_url}/index.php?route=sale/order.info&order_id={order.shop_order_id}\n'
-    # f'CRM: https://ukrsalon.keycrm.app/app/orders/view/{key_crm_id}')
     return send_text
-
-
-def replace_zero_price(order: OrderUkrsalon) -> None:
-    for product in order.products:
-        if product.price == 0:
-            product.price = PRODUCT_MIN_PRICE
-
-
-async def process_crm_errors(errors: dict, order: OrderUkrsalon) -> dict | None:
-    source_uuid_errors = errors.get('source_uuid', [])
-    if SOURCE_UUID_TAKEN_ERROR not in source_uuid_errors:
-        logger.error(f'Got unknown error from CRM for order {order.source_uuid} {errors}')
-        return None
-
-    logger.info(f'Error inserting order {order.source_uuid} to CRM: {SOURCE_UUID_TAKEN_ERROR}. Trying to get order from CRM...')
-    try:
-        crm_orders = await asyncio.to_thread(crm.get_orders, filter={'source_uuid': order.source_uuid})
-    except Exception as e:
-        logger.error(f'Error getting id {order.source_uuid} from CRM => {e}')
-        return None
-
-    if not crm_orders:
-        logger.error(f'Error getting id {order.source_uuid} from CRM => empty response')
-        return None
-
-    logger.info(f'Successfully got id {order.source_uuid} from CRM')
-
-    return crm_orders[0]
-
-
-def get_crm_errors_from_exception(e: Exception) -> dict:
-    response = getattr(e, 'response', None)
-    if response is None:
-        return {}
-
-    try:
-        data = response.json()
-    except ValueError:
-        return {}
-
-    if not isinstance(data, dict):
-        return {}
-
-    return data.get('errors', {})
-
-
-async def create_or_get_crm_order(order: OrderUkrsalon) -> dict | None:
-    if not constants.IS_PRODUCTION_SERVER:
-        return {'id': 1}
-
-    replace_zero_price(order)  # CRM doesn't allow 0 price
-
-    try:
-        crm_reply = await asyncio.to_thread(crm.new_order, order.model_dump())
-    except Exception as e:
-        errors = get_crm_errors_from_exception(e)
-        if errors:
-            return await process_crm_errors(errors, order)
-        logger.error(f'Error inserting Ukrsalon order {order.source_uuid} to CRM => {response_details_from_exception(e)}')
-        return None
-
-    errors = crm_reply.get('errors', {})
-    if not errors:
-        return crm_reply
-    return await process_crm_errors(errors, order)
-    # {'errors': {'payments.0.amount': ['The payments.0.amount must be at least 0.01.']}, 'message': 'The payments.0.amount must be at least 0.01.'}
 
 
 def is_number_of_another_order(order_db: UkrsalonOrderDB, order_dict: dict) -> bool:
@@ -158,10 +88,26 @@ def is_number_of_another_order(order_db: UkrsalonOrderDB, order_dict: dict) -> b
     return abs(ordered_at - order_db.ordered_at) > timedelta(days=SAME_ORDER_MAX_DATES_DIFFERENCE_DAYS)
 
 
-async def process_order(order_dict: dict, session: AsyncSession) -> tuple[OrderUkrsalon, int] | None:
-    """Takes an order as the shop's API gives it. A new order goes to the CRM and to the DB; returned are the order
-    and its id in the CRM, for the notice to managers. A known order: None. A new order that could not be taken:
-    OrderNotProcessed, nothing is written.
+def update_waiting_order(order_db: UkrsalonOrderDB, order_dict: dict) -> None:
+    """The order is not in the CRM yet: what has changed in the shop meanwhile (paid online, cancelled) is kept, so that
+    the CRM gets the order as it is by then"""
+    if order_db.key_crm_id is not None or order_db.shop_order_id != order_dict['id'] or order_db.json == order_dict:
+        return
+    try:
+        order = OrderUkrsalon(**order_dict)
+    except Exception as e:  # the order stays as it came first
+        report_problem(order_dict['id'], f'Error parsing changed Ukrsalon order {order_dict["id"]}: {e}')
+        return
+    order_db.json = order_dict
+    order_db.total_price = order.total_price
+    order_db.status_id = order.status_id
+    order_db.is_paid = order.is_paid
+
+
+async def process_order(order_dict: dict, session: AsyncSession) -> OrderUkrsalon | None:
+    """Takes an order as the shop's API gives it. A new order goes to the DB, where it waits for the CRM
+    (ukrsalon_to_crm.py), and is returned for the notice to managers. A known order: None. A new order that could not be
+    taken: OrderNotProcessed, nothing is written.
     An order is known by its number (source_uuid): the orders moved from the old site have the number they had there,
     and those are in the DB since then."""
     number = order_dict['id']
@@ -179,6 +125,7 @@ async def process_order(order_dict: dict, session: AsyncSession) -> tuple[OrderU
             status = status_ukrsalon_to_db.get(order_dict['status']['id'], Status.OTHER)
             if status.value not in NOT_ACCEPTED_STATUSES:
                 q.is_accepted = True
+        update_waiting_order(q, order_dict)
         return None
 
     try:
@@ -187,18 +134,12 @@ async def process_order(order_dict: dict, session: AsyncSession) -> tuple[OrderU
         report_problem(number, f'Error parsing Ukrsalon order {number}: {e}')
         raise OrderNotProcessed(number) from e
     logger.info(f'Got new order {order.source_uuid} => {order}')
-    # the CRM's source of the order: «Insta УкрСалон» for a buyer who came from Instagram, else «УкрСалон»
-    order.source_id = insta_ukrsalon_crm_id if order.from_instagram else ukrsalon_crm_id
-    crm_reply = await create_or_get_crm_order(order)
-    if crm_reply is None:
-        raise OrderNotProcessed(number)
     try:
         async with session.begin_nested():
             session.add(
                 UkrsalonOrderDB(
                     source_uuid=order.source_uuid,
                     shop_order_id=order.shop_order_id,
-                    key_crm_id=crm_reply['id'],
                     ordered_at=order.ordered_at,
                     total_price=order.total_price,
                     manager_id=order.manager_DB,
@@ -212,10 +153,10 @@ async def process_order(order_dict: dict, session: AsyncSession) -> tuple[OrderU
     except IntegrityError:
         logger.info(f'Order {order.shop_order_id} already inserted concurrently. Skipping duplicate insert.')
         return None
-    return order, crm_reply['id']
+    return order
 
 
-async def process_orders(orders: list[dict]) -> list[tuple[OrderUkrsalon, int]]:
+async def process_orders(orders: list[dict]) -> list[OrderUkrsalon]:
     notifications = []
     async with Session_async.begin() as session:
         for order_dict in reversed(orders):  # the shop gives the newest first
@@ -228,7 +169,7 @@ async def process_orders(orders: list[dict]) -> list[tuple[OrderUkrsalon, int]]:
     return notifications
 
 
-async def check_orders() -> list[tuple[OrderUkrsalon, int]]:
+async def check_orders() -> list[OrderUkrsalon]:
     """Asks the shop for its last orders and takes the new ones. A page is enough while the shop sends its orders
     itself; after a long stop of everything the next pages are read too, as long as a whole page was new."""
     date_from = datetime.now() - timedelta(days=constants.UKRSALON_NEW_ORDERS_DAYS)
@@ -240,7 +181,7 @@ async def check_orders() -> list[tuple[OrderUkrsalon, int]]:
         notifications += new_orders
         if len(orders) < ORDERS_PER_PAGE or len(new_orders) < len(orders):
             break
-    return sorted(notifications, key=lambda notification: notification[0].source_uuid)
+    return sorted(notifications, key=lambda order: order.source_uuid)
 
 
 async def worker() -> None:
@@ -257,9 +198,15 @@ async def worker() -> None:
             logger.info(f'Ukrsalon orders polling skipped: {type(e).__name__} {e}')
         else:
             reported_problems.discard(API_KEY_PROBLEM)
-            for pair_data in notifications:
-                if pair_data[0].status_id != Status.CANCELLED.value:
-                    await send_message(*pair_data)
+            send_to_crm_after_wait([order.shop_order_id for order in notifications])
+            for order in notifications:
+                if order.status_id != Status.CANCELLED.value:
+                    await send_message(order)
+
+        try:
+            await send_waiting_orders_to_crm()
+        except Exception as e:
+            logger.error(f'Ukrsalon orders waiting for the CRM were not checked: {e}')
 
         if reload_file.exists():
             logger.info(f'Found reload file {__file__}, STOPPING Ukrsalon orders sync')

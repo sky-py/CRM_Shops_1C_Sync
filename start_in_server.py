@@ -19,6 +19,7 @@ from sqlalchemy import select
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from telegram.bot import close_bot_session
 from telegram.sender_sync import send_service_tg_message
+from ukrsalon_to_crm import send_to_crm_after_wait
 
 
 if not constants.UKRSALON_PUSH_SECRET:
@@ -227,12 +228,14 @@ async def process_ukrsalon_orders(request: Request):
     logger.debug(f'Got Ukrsalon order {order_dict.get("id")}')
     try:
         async with Session_async.begin() as session:
-            notification = await process_order(order_dict, session)
+            new_order = await process_order(order_dict, session)
     except OrderNotProcessed:
         return JSONResponse(status_code=503, content={'status': 'error', 'message': 'Order is not processed'})
 
-    if notification is not None and notification[0].status_id != Status.CANCELLED.value:
-        await send_message(*notification)
+    if new_order is not None:
+        send_to_crm_after_wait([new_order.shop_order_id])
+        if new_order.status_id != Status.CANCELLED.value:
+            await send_message(new_order)
 
     return {'message': 'ok'}
 

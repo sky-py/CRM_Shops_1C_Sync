@@ -215,6 +215,9 @@ UKRSALON_ADMIN_URL = os.getenv('UKRSALON_ADMIN_URL', '')  # the shop's admin pan
 TIME_TO_SLEEP_UKRSALON_CRM = 60  # sec
 UKRSALON_NEW_ORDERS_DAYS = 7  # the API is asked for orders created in these last days; older ones are never new
 UKRSALON_NEW_ORDERS_MAX_PAGES = 10  # pages of 50 orders read at once when everything read so far was new
+# A new order waits so long for a manager to take it in the orders bot: then it goes to the CRM with that manager.
+# Nobody took it: it goes without a manager (ukrsalon_to_crm.py)
+UKRSALON_CLAIM_WAIT_SEC = 10
 # ================================================= PROM =============================================
 PROM_SLEEP_TIME = 5  # sec
 PROM_STOP_TRIES_AFTER_DELAY_SEC = 2500  # sec
