@@ -1,6 +1,7 @@
 test*.*
 run*.bat
 Backup/
+bundle/
 log/
 .lh/
 

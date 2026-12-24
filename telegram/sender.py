@@ -12,21 +12,24 @@ from telegram.types import Notification
 FIRST_MANAGER = 0
 
 
-async def _send_tg_message_to_user(user_id: int, text: str, reply_markup: InlineKeyboardMarkup | None = None) -> None:
+async def _send_tg_message_to_user(user_id: int, text: str, reply_markup: InlineKeyboardMarkup | None = None) -> bool:
     try:
         logger.debug(f'Sending message to {user_id}: {text}')
         await orders_bot.send_message(user_id, text, reply_markup=reply_markup)
     except Exception as e:
         logger.error(f'Error sending message to {user_id}: {e}')
+        return False
+    return True
 
 
-async def send_tg_message(text: str, users: Iterable[int], reply_markup: InlineKeyboardMarkup | None = None) -> None:
+async def send_tg_message(text: str, users: Iterable[int], reply_markup: InlineKeyboardMarkup | None = None) -> int:
+    """Returns how many of the users the message was sent to"""
     text = text[: constants.TG_MAX_MESSAGE_LENGTH]
     if not constants.DO_SEND_TO_BOT:
         print('===TEST=== ', text)
-        return
+        return 0
 
-    await asyncio.gather(*(_send_tg_message_to_user(user_id, text, reply_markup) for user_id in users))
+    return sum(await asyncio.gather(*(_send_tg_message_to_user(user_id, text, reply_markup) for user_id in users)))
 
 
 async def send_tg_message_to_managers(
@@ -40,8 +43,11 @@ async def send_tg_message_to_managers(
         FIRST_MANAGER += 1
         if FIRST_MANAGER >= len(managers):
             FIRST_MANAGER = 0
-    await send_tg_message(text=text, users=managers, reply_markup=reply_markup)
-    await send_tg_message(text=text, users=additional_receivers, reply_markup=reply_markup)
+    sent = await send_tg_message(text=text, users=managers, reply_markup=reply_markup)
+    sent += await send_tg_message(text=text, users=additional_receivers, reply_markup=reply_markup)
+    # one line about everybody; who got what is in the debug log
+    title = text.strip().split('\n', maxsplit=1)[0].removesuffix('=>').strip()
+    logger.info(f'Managers are notified ({sent} of {len(managers) + len(additional_receivers)}): {title}')
 
 
 async def send_notification(notification: Notification) -> None:

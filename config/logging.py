@@ -1,4 +1,5 @@
 import inspect
+import sys
 from pathlib import Path
 from typing import Protocol
 from constants import LOG_DIR
@@ -53,14 +54,20 @@ def logger_init(
     log_dir.mkdir(parents=True, exist_ok=True)
     log_name = log_name or get_caller_log_name()
 
+    logger.remove()  # loguru's own console output: it shows DEBUG too
     if rich_log is not None:
         rich_log_format = RICH_LOG_FORMAT if rich_log_colorize else SHORT_LOG_FORMAT
-        logger.remove()
         logger.add(
             sink=lambda msg: rich_log.print_log(str(msg).rstrip()),
             format=short_log_formatter(log_cut_after, rich_log_format),
             level='INFO',
             colorize=rich_log_colorize,
+        )
+    elif sys.stderr is not None:  # a program without the rich screen: a plain console
+        logger.add(
+            sink=sys.stderr,
+            format=short_log_formatter(log_cut_after, RICH_LOG_FORMAT),
+            level='INFO',
         )
     logger.add(
         sink=log_dir / f'{log_name}.log',

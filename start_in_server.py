@@ -203,7 +203,7 @@ async def process_ukrsalon_orders(request: Request):
     An answer other than 2xx makes the shop send the order again (for 48 hours, more and more seldom)."""
     body = await request.body()
     request_from = (
-        f'via {get_request_route(request)} from {request.client.host if request.client else None}: '
+        f'via {get_request_route(request)} from {request.client.host if request.client else None} => '
         f'{get_request_debug_headers(request)}'
     )
     if not is_ukrsalon_signature_valid(body, request.headers.get(UKRSALON_SIGNATURE_HEADER)):
@@ -241,7 +241,7 @@ async def process_ukrsalon_orders(request: Request):
 
 
 if __name__ == '__main__':
-    logger_init()
+    logger_init(log_cut_after='=>')
     logger.info('Starting server for RECEIVING CRM Webhooks')
     try:
         asyncio.run(run_server())
