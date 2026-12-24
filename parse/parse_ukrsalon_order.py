@@ -151,6 +151,8 @@ class OrderUkrsalon(BaseModel):
         # the buyer is the customer; the delivery's name only when the order has none of his
         surname = process_name(customer.get('lastname') or recipient.get('lastname'))
         name = process_name(customer.get('firstname') or recipient.get('firstname'))
+        # '' - the buyer has none, or the order is older than the field (the shop gives it since 2026-12-24)
+        middlename = process_name(customer.get('middlename'))
         shipping = {'shipping_receive_point': delivery_text(order)}
         if (order.get('nova_poshta') or {}).get('other_recipient'):
             # «Інший отримувач»: someone else gets the parcel — his name and phone are the delivery's
@@ -181,7 +183,7 @@ class OrderUkrsalon(BaseModel):
             'discount_amount': round(-sum(row['value'] for row in order.get('totals') or [] if row['value'] < 0), 2),
             'buyer': {
                 'id': customer.get('id'),
-                'full_name': f'{surname} {name}'.strip(),
+                'full_name': ' '.join(part for part in (surname, name, middlename) if part),
                 'email': customer.get('email'),
                 'phone': customer.get('telephone'),
             },
