@@ -32,6 +32,13 @@ def process_name(name: str | None) -> str:
     return name.strip().capitalize() if name else ''
 
 
+def full_name(person: dict) -> str:
+    """«Прізвище Ім'я По батькові», the parts there are: no patronymic - the person has none or the order is older than
+    the field (the shop gives it since 2026-12-24)"""
+    parts = (process_name(person.get(key)) for key in ('lastname', 'firstname', 'middlename'))
+    return ' '.join(part for part in parts if part)
+
+
 def product_name(product: dict) -> str:
     """Name with the options the buyer chose: «Диван Eridan (Матеріал: шкірозамінник)»"""
     name = (product.get('name') or '').strip()
@@ -149,15 +156,12 @@ class OrderUkrsalon(BaseModel):
         customer = order['customer']
         recipient = order.get('shipping_address') or {}
         # the buyer is the customer; the delivery's name only when the order has none of his
-        surname = process_name(customer.get('lastname') or recipient.get('lastname'))
-        name = process_name(customer.get('firstname') or recipient.get('firstname'))
-        # '' - the buyer has none, or the order is older than the field (the shop gives it since 2026-12-24)
-        middlename = process_name(customer.get('middlename'))
+        buyer = {key: customer.get(key) or recipient.get(key) for key in ('lastname', 'firstname')}
+        buyer['middlename'] = customer.get('middlename')
         shipping = {'shipping_receive_point': delivery_text(order)}
         if (order.get('nova_poshta') or {}).get('other_recipient'):
             # «Інший отримувач»: someone else gets the parcel — his name and phone are the delivery's
-            recipient_name = f'{process_name(recipient.get("lastname"))} {process_name(recipient.get("firstname"))}'.strip()
-            shipping |= {'recipient_full_name': recipient_name or None, 'recipient_phone': recipient.get('telephone') or None}
+            shipping |= {'recipient_full_name': full_name(recipient) or None, 'recipient_phone': recipient.get('telephone') or None}
         # paid / not paid is the order's own field in the shop, not a status: the shop sets it when the buyer has paid
         # online (LiqPay); a paid order goes to the CRM with a paid payment
         is_paid = bool(order.get('paid'))
@@ -183,7 +187,7 @@ class OrderUkrsalon(BaseModel):
             'discount_amount': round(-sum(row['value'] for row in order.get('totals') or [] if row['value'] < 0), 2),
             'buyer': {
                 'id': customer.get('id'),
-                'full_name': ' '.join(part for part in (surname, name, middlename) if part),
+                'full_name': full_name(buyer),
                 'email': customer.get('email'),
                 'phone': customer.get('telephone'),
             },
